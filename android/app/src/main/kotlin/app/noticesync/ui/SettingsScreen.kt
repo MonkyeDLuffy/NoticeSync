@@ -31,6 +31,8 @@ fun SettingsScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val privacy = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    if (privacy.value) PrivacyPolicy { privacy.value = false }
     androidx.activity.compose.BackHandler(onBack = onBack)
     Scaffold(
         contentColor = MaterialTheme.colorScheme.onSurface,
@@ -99,6 +101,9 @@ fun SettingsScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+            }
+            GlassOutline(onClick = { privacy.value = true }, modifier = Modifier.fillMaxWidth()) {
+                Text("Privacy policy")
             }
         }
     }

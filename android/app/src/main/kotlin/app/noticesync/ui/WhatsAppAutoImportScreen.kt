@@ -132,6 +132,17 @@ fun WhatsAppAutoImportScreen(
         }
     }
 
+    val account by viewModel.userId.collectAsState()
+    var consent by remember(account, accessGranted) { mutableStateOf(false) }
+    if (consent) NotificationConsent(
+        grantAccess = !accessGranted,
+        onAccept = {
+            consent = false
+            if (!accessGranted) openNotificationAccessSettings()
+            else if (masterEnabled == false) viewModel.setAutoImportEnabled(true)
+        },
+        onDecline = { consent = false },
+    )
     androidx.activity.compose.BackHandler(onBack = onBack)
     Scaffold(
         contentColor = MaterialTheme.colorScheme.onSurface,
@@ -184,12 +195,12 @@ fun WhatsAppAutoImportScreen(
                         )
                         Text(
                             "Android grants access to all notifications. Only selected WhatsApp chats import locally. " +
-                                "New chats start off. Disabled chats retain only name, type and ID.",
+                                "New chats start off. Chat names, types, IDs and detection times stay on this phone.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         if (!accessGranted) {
-                            GlassButton(onClick = { openNotificationAccessSettings() }) {
+                            GlassButton(onClick = { consent = true }) {
                                 Text(text = "Grant notification access")
                             }
                         } else {
@@ -233,7 +244,9 @@ fun WhatsAppAutoImportScreen(
                                 SquishSwitch(
                                     label = "Auto-import from WhatsApp",
                                     checked = masterEnabled == true,
-                                    onCheckedChange = { viewModel.setAutoImportEnabled(it) },
+                                    onCheckedChange = { enable ->
+                                        if (enable) consent = true else viewModel.setAutoImportEnabled(false)
+                                    },
                                 )
                             }
                         }

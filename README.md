@@ -10,9 +10,11 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/MonkyeDLuffy/NoticeSync/releases/download/v0.4.0/NoticeSync-0.4.0.apk"><strong>Download APK · v0.4.0</strong></a>
+  <a href="https://github.com/MonkyeDLuffy/NoticeSync/releases/download/v0.4.1/NoticeSync-0.4.1.apk"><strong>Download APK · v0.4.1</strong></a>
   &nbsp; · &nbsp;
   <a href="https://github.com/MonkyeDLuffy/NoticeSync/releases/latest">Latest release</a>
+  &nbsp; · &nbsp;
+  <a href="android/app/src/main/assets/PRIVACY.md">Privacy policy</a>
   &nbsp; · &nbsp;
   <a href="#build-from-source">Build from source</a>
 </p>
@@ -48,10 +50,12 @@ Allow phone notifications for alerts outside the app. If exact alarms are unavai
 
 ## WhatsApp auto-import
 
+**Upgrading to v0.4.1?** Auto-import pauses after the update. Your saved notices and chat choices stay on your phone. Review the disclosure and tap **Agree and turn on** to resume.
+
 This feature is optional. You can always share or paste a message manually.
 
 1. Open **Settings → WhatsApp Auto-import** and grant Android notification access.
-2. Turn on auto-import. Chats appear as WhatsApp or WhatsApp Business notifications arrive.
+2. Turn on auto-import and confirm the consent prompt. Chats appear as WhatsApp or WhatsApp Business notifications arrive.
 3. Search for a group or individual chat and switch it on. **New chats start off.**
 4. Pull down in **My notices** or tap **Refresh** to rescan active notifications. Repeated scans skip messages already imported.
 
@@ -60,6 +64,8 @@ Android grants notification access across apps. NoticeSync filters for WhatsApp 
 **Missing a message?** Refresh can only check notifications Android still exposes. It cannot retrieve full chat history, cleared notifications or hidden message text. Share or paste the original message instead.
 
 ## Where your data lives
+
+Read the [NoticeSync privacy policy](android/app/src/main/assets/PRIVACY.md) online or open **Settings → Privacy policy** in the app, even offline.
 
 | Data | Storage and processing |
 | --- | --- |
