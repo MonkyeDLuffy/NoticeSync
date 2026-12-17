@@ -434,3 +434,9 @@ The app uses Supabase **only for Auth**. No custom Supabase Postgres tables, Pos
 
 ### Next step
 - No open coding work for WhatsApp Auto-import. Next optional verification: on a device with the debug app and a second WhatsApp phone, enable master + one chat in Settings → WhatsApp Auto-import, send a real group notice and DM from the second phone, and confirm real `com.whatsapp` notifications import/dedup identically. Otherwise proceed to the next product task.
+
+## Git remote setup (this task)
+- Initialized a local git repo in `/Users/earth/Documents/Noticesync` (workspace previously had none).
+- Committed 102 source files (android/, api/, AGENTS.md, progress.md, supabase-setup.sql, .gitignore). Machine-specific/ignored items excluded: `.idea/`, `.DS_Store`, `android/local.properties`, `api/node_modules/`, build outputs/APK.
+- Added remote `origin` = `https://github.com/MonkyeDLuffy/NoticeSync.git`, branched to `main`, and pushed `main` to origin (`git push -u origin main`) → **success**; `main` now tracks `origin/main`.
+- Remote repo: https://github.com/MonkyeDLuffy/NoticeSync.git
