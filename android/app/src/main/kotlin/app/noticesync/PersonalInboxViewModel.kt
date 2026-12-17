@@ -76,7 +76,7 @@ class PersonalInboxViewModel(
     private val _importState = MutableStateFlow<InboxImportState>(InboxImportState.Idle)
     val importState: StateFlow<InboxImportState> = _importState.asStateFlow()
 
-    val notices: StateFlow<List<PersonalNotice>> = _userId
+    val notices: StateFlow<List<PersonalNotice>?> = _userId
         .flatMapLatest { id ->
             if (id.isNullOrBlank()) {
                 flowOf(emptyList())
@@ -87,7 +87,7 @@ class PersonalInboxViewModel(
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5_000),
-            initialValue = emptyList(),
+            initialValue = null,
         )
 
     init {
@@ -101,6 +101,7 @@ class PersonalInboxViewModel(
             importJob?.cancel()
             importJob = null
             importCancelled = false
+            audienceProfile = null
             _userId.value = current
             _importState.value = InboxImportState.Idle
         }
@@ -399,7 +400,11 @@ class PersonalInboxViewModel(
         if (title.isBlank() || body.isBlank()) return false
         if (deadlineText.isNotBlank() && normalizedDeadlineOrNull(deadlineText) == null) return false
         val deadline = normalizedDeadlineOrNull(deadlineText)
-        val relevance = AudienceMatcher.evaluate(intendedAudience, audienceProfile).relevance
+        val relevance = when (notice.reviewDecision) {
+            ReviewDecision.NONE -> AudienceMatcher.evaluate(intendedAudience, audienceProfile).relevance
+            ReviewDecision.FOR_ME -> NoticeRelevance.FOR_YOU
+            ReviewDecision.NOT_FOR_ME -> NoticeRelevance.NOT_YOURS
+        }
         val updated = notice.copy(
             title = title.trim(),
             body = body.trim(),
@@ -408,8 +413,8 @@ class PersonalInboxViewModel(
             relevance = relevance,
             updatedAt = System.currentTimeMillis(),
         )
-        viewModelScope.launch { personalNoticeRepository.save(updated) }
         viewModelScope.launch {
+            personalNoticeRepository.save(updated)
             reminderRepository.scheduleNoticeReminders(updated)
         }
         return true
@@ -428,11 +433,10 @@ class PersonalInboxViewModel(
             },
             updatedAt = System.currentTimeMillis(),
         )
-        viewModelScope.launch { personalNoticeRepository.save(updated) }
+        if (notice.userId != currentUser) return
         viewModelScope.launch {
-            personalNoticeRepository.setReviewDecision(currentUser, notice.id, decision)
+            personalNoticeRepository.save(updated)
             if (decision == ReviewDecision.NOT_FOR_ME) {
-                // A user-confirmed "Not for me" always silences reminders.
                 reminderRepository.cancelNoticeReminders(currentUser, notice.id)
                 reminderRepository.deleteInboxEntryForNotice(currentUser, notice.id)
             } else {

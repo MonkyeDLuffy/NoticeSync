@@ -6,17 +6,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.IconButton
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TextField
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -30,7 +27,6 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.livedata.observeAsState
 import androidx.compose.runtime.getValue
-import app.noticesync.AuthState
 import app.noticesync.AuthViewModel
 
 @Composable
@@ -38,7 +34,7 @@ fun AuthScreen(
     viewModel: AuthViewModel,
     modifier: Modifier = Modifier,
 ) {
-    val state by viewModel.state.observeAsState(AuthState.Checking)
+    val isLoading by viewModel.busy.observeAsState(false)
     val result by viewModel.result.observeAsState()
     val error by viewModel.error.observeAsState()
 
@@ -47,13 +43,19 @@ fun AuthScreen(
     val password = remember { mutableStateOf("") }
     var passwordVisible by remember { mutableStateOf(false) }
 
+    val emailValid = remember(email.value) { android.util.Patterns.EMAIL_ADDRESS.matcher(email.value.trim()).matches() }
+    val invalidEmail = email.value.isNotEmpty() && !emailValid
+    androidx.activity.compose.BackHandler(enabled = signUpMode.value && !isLoading) {
+        signUpMode.value = false
+        passwordVisible = false
+    }
     Column(
-        modifier = modifier.padding(16.dp),
+        modifier = modifier.verticalScroll(rememberScrollState()).padding(18.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Card(
-            modifier = Modifier.fillMaxWidth(0.88f).padding(8.dp),
+        GlassCard(
+            modifier = Modifier.fillMaxWidth(),
         ) {
             androidx.compose.foundation.layout.Column(
                 modifier = Modifier.padding(24.dp),
@@ -71,8 +73,11 @@ fun AuthScreen(
                     Text(text = "Welcome back")
                 }
 
-                TextField(
+                OutlinedTextField(
+                    singleLine = true,
                     value = email.value,
+                    isError = invalidEmail,
+                    supportingText = { if (invalidEmail) Text("Enter a valid email address") },
                     onValueChange = { email.value = it },
                     label = { Text(text = "Email") },
                     keyboardOptions = KeyboardOptions(
@@ -81,7 +86,8 @@ fun AuthScreen(
                     ),
                     modifier = Modifier.fillMaxWidth(),
                 )
-                TextField(
+                OutlinedTextField(
+                    singleLine = true,
                     value = password.value,
                     onValueChange = { password.value = it },
                     label = { Text(text = "Password") },
@@ -90,9 +96,9 @@ fun AuthScreen(
                     } else {
                         PasswordVisualTransformation()
                     },
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
                     trailingIcon = {
-                        IconButton(
+                        GlassIcon(
                             onClick = { passwordVisible = !passwordVisible },
                         ) {
                             androidx.compose.material3.Icon(
@@ -112,19 +118,19 @@ fun AuthScreen(
                     modifier = Modifier.fillMaxWidth(),
                 )
 
-                val isLoading = state == AuthState.Checking
+
                 val isSignUp = signUpMode.value
                 val buttonLabel = if (isSignUp) "Create account" else "Sign in"
 
-                Button(
+                GlassButton(
                     onClick = {
                         if (isSignUp) {
-                            viewModel.signup(email.value, password.value)
+                            viewModel.signup(email.value.trim(), password.value)
                         } else {
-                            viewModel.login(email.value, password.value)
+                            viewModel.login(email.value.trim(), password.value)
                         }
                     },
-                    enabled = email.value.isNotBlank() && password.value.isNotBlank() && !isLoading,
+                    enabled = emailValid && password.value.isNotBlank() && !isLoading,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     if (isLoading) {
@@ -154,8 +160,9 @@ fun AuthScreen(
                     )
                 }
 
-                TextButton(
-                    onClick = { signUpMode.value = !signUpMode.value },
+                GlassTextButton(
+                    enabled = !isLoading,
+                    onClick = { signUpMode.value = !signUpMode.value; passwordVisible = false },
                 ) {
                     Text(
                         text = if (isSignUp) "Already have an account? Sign in"

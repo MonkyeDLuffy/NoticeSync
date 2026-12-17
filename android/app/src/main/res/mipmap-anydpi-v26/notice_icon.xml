@@ -1,0 +1,8 @@
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@android:color/white" />
+    <foreground>
+        <!-- The supplied artwork is centered at 45% of the PNG height. -->
+        <inset android:drawable="@drawable/notice_mark"
+            android:insetTop="5%" android:insetBottom="-5%" />
+    </foreground>
+</adaptive-icon>

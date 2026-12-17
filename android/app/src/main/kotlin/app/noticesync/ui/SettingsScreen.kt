@@ -1,6 +1,10 @@
 package app.noticesync.ui
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -8,10 +12,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -29,13 +31,17 @@ fun SettingsScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    androidx.activity.compose.BackHandler(onBack = onBack)
     Scaffold(
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        containerColor = androidx.compose.ui.graphics.Color.Transparent,
         modifier = modifier.fillMaxSize(),
         topBar = {
             TopAppBar(
+                colors = androidx.compose.material3.TopAppBarDefaults.topAppBarColors(containerColor = androidx.compose.ui.graphics.Color.Transparent),
                 title = { Text(text = "Settings") },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    GlassIcon(onClick = onBack) {
                         Icon(
                             imageVector = Icons.Default.ArrowBack,
                             contentDescription = "Back",
@@ -49,10 +55,10 @@ fun SettingsScreen(
             modifier = Modifier
                 .padding(innerPadding)
                 .fillMaxSize()
-                .padding(16.dp),
+                .verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Card(
+            GlassCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable(onClick = onReminderSettings),
@@ -61,18 +67,19 @@ fun SettingsScreen(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
+                    Icon(Icons.Default.Notifications, null, tint = MaterialTheme.colorScheme.primary)
                     Text(
-                        text = "Reminder settings",
+                        text = "Deadline reminders",
                         style = MaterialTheme.typography.titleMedium,
                     )
                     Text(
-                        text = "Deadline reminders, offsets, and notification inbox",
+                        text = "Choose when to get an alert before a deadline.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
-            Card(
+            GlassCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable(onClick = onWhatsAppAutoImport),
@@ -81,12 +88,13 @@ fun SettingsScreen(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
+                    Icon(Icons.Default.ChatBubbleOutline, null, tint = MaterialTheme.colorScheme.primary)
                     Text(
                         text = "WhatsApp Auto-import",
                         style = MaterialTheme.typography.titleMedium,
                     )
                     Text(
-                        text = "Opt-in per chat; notice-like messages import locally into your inbox",
+                        text = "Choose which chats can add notices to this phone.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

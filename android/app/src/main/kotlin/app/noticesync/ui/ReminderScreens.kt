@@ -13,27 +13,21 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Today
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.Checkbox
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Divider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -53,9 +47,6 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import app.noticesync.ReminderViewModel
-import app.noticesync.data.NotificationInboxEntry
-import app.noticesync.data.PersonalNotice
-import app.noticesync.data.ReminderOffset
 import app.noticesync.NoticeDateHelper
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -73,7 +64,7 @@ fun NotificationInboxScreen(
     modifier: Modifier = Modifier,
 ) {
     val inbox by viewModel.inbox.collectAsState()
-    val entries = inbox.sortedByDescending { it.createdAt }
+    val entries = remember(inbox) { inbox.sortedByDescending { it.createdAt } }
 
     // If a reminder notification was tapped, open that notice once the inbox is visible.
     LaunchedEffect(pendingNoticeId) {
@@ -86,13 +77,17 @@ fun NotificationInboxScreen(
         }
     }
 
+    androidx.activity.compose.BackHandler(onBack = onBack)
     Scaffold(
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        containerColor = androidx.compose.ui.graphics.Color.Transparent,
         modifier = modifier.fillMaxSize(),
         topBar = {
             TopAppBar(
+                colors = androidx.compose.material3.TopAppBarDefaults.topAppBarColors(containerColor = androidx.compose.ui.graphics.Color.Transparent),
                 title = { Text(text = "Notification inbox") },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    GlassIcon(onClick = onBack) {
                         Icon(
                             imageVector = Icons.Default.ArrowBack,
                             contentDescription = "Back",
@@ -100,96 +95,103 @@ fun NotificationInboxScreen(
                     }
                 },
                 actions = {
-                    TextButton(onClick = { viewModel.markAllInboxRead() }) {
-                        Text(text = "Mark all as read")
+                    GlassIcon(onClick = { viewModel.markAllInboxRead() }, enabled = entries.any { !it.read }) {
+                        Icon(Icons.Default.DoneAll, "Mark all as read")
                     }
-                    TextButton(onClick = onSettings) {
-                        Text(text = "Reminder settings")
+                    GlassIcon(onClick = onSettings) {
+                        Icon(Icons.Default.Settings, "Reminder settings")
                     }
                 },
             )
         },
     ) { innerPadding ->
-        if (entries.isEmpty()) {
-            androidx.compose.foundation.layout.Box(
-                modifier = Modifier
-                    .padding(innerPadding)
-                    .fillMaxSize(),
-                contentAlignment = Alignment.Center,
-            ) {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Text(
-                        text = "No reminders yet",
-                        style = MaterialTheme.typography.titleMedium,
-                    )
-                    Text(
-                        text = "Reminders appear here when a notice deadline approaches.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+        val context = LocalContext.current
+        Column(Modifier.padding(innerPadding).fillMaxSize()) {
+            if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) {
+                GlassTextButton(onClick = onSettings) { Text("Phone notifications are off · Manage reminders") }
             }
-        } else {
-            LazyColumn(
-                modifier = Modifier.padding(innerPadding).fillMaxSize(),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                items(entries, key = { it.id }) { entry ->
-                    Card(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                val noticeId = viewModel.openInboxEntry(entry)
-                                if (noticeId != null) onNoticeOpened(noticeId)
-                            },
+            if (entries.isEmpty()) {
+                androidx.compose.foundation.layout.Box(
+                    modifier = Modifier
+                        .padding(20.dp)
+                        .fillMaxSize(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        Column(
-                            modifier = Modifier.padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        Text(
+                            text = "No reminders yet",
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                        Text(
+                            text = "Reminders appear here when a notice deadline approaches.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.padding(horizontal = 16.dp).fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(entries, key = { it.id }) { entry ->
+                        GlassCard(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    val noticeId = viewModel.openInboxEntry(entry)
+                                    if (noticeId != null) onNoticeOpened(noticeId)
+                                },
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                Text(
-                                    text = entry.title,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 2,
-                                )
-                                if (!entry.read) {
-                                    Icon(
-                                        imageVector = Icons.Default.Today,
-                                        contentDescription = "Unread",
-                                        tint = MaterialTheme.colorScheme.primary,
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = entry.title,
+                                        modifier = Modifier.weight(1f),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 2,
+                                    )
+                                    if (!entry.read) {
+                                        Icon(
+                                            imageVector = Icons.Default.Today,
+                                            contentDescription = "Unread",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                        )
+                                    }
+                                }
+                                entry.dueIso?.let { due ->
+                                    Text(
+                                        text = "Due: ${NoticeDateHelper.formatIsoToLocal(due) ?: due}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                 }
-                            }
-                            entry.dueIso?.let { due ->
                                 Text(
-                                    text = "Due: ${NoticeDateHelper.formatIsoToLocal(due) ?: due}",
+                                    text = "Reminder: ${NoticeDateHelper.formatLocal(Date(entry.reminderAt)) ?: "Unknown"}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
+                                Text(
+                                    text = if (entry.read) "Read" else "Unread",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (entry.read) {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    } else {
+                                        MaterialTheme.colorScheme.primary
+                                    },
+                                )
                             }
-                            Text(
-                                text = "Reminder: ${NoticeDateHelper.formatLocal(Date(entry.reminderAt)) ?: "Unknown"}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Text(
-                                text = if (entry.read) "Read" else "Unread",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (entry.read) {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                } else {
-                                    MaterialTheme.colorScheme.primary
-                                },
-                            )
                         }
                     }
                 }
@@ -225,13 +227,17 @@ fun ReminderSettingsScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
+    androidx.activity.compose.BackHandler(onBack = onBack)
     Scaffold(
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        containerColor = androidx.compose.ui.graphics.Color.Transparent,
         modifier = modifier.fillMaxSize(),
         topBar = {
             TopAppBar(
+                colors = androidx.compose.material3.TopAppBarDefaults.topAppBarColors(containerColor = androidx.compose.ui.graphics.Color.Transparent),
                 title = { Text(text = "Reminder settings") },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    GlassIcon(onClick = onBack) {
                         Icon(
                             imageVector = Icons.Default.ArrowBack,
                             contentDescription = "Back",
@@ -262,56 +268,61 @@ fun ReminderSettingsScreen(
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Text(
-                text = "Deadline reminders",
-                style = MaterialTheme.typography.titleMedium,
-            )
-            Text(
-                text = "Get alerted before a notice is due. Offline, entirely on this phone.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Switch(
-                    checked = currentSettings.remindersEnabled,
-                    onCheckedChange = { viewModel.setRemindersEnabled(it) },
-                )
-                Text(
-                    text = "Reminders on",
-                    style = MaterialTheme.typography.bodyLarge,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-            Divider()
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Checkbox(
-                    checked = currentSettings.includeNeedsReview,
-                    onCheckedChange = { viewModel.setIncludeNeedsReview(it) },
-                )
-                Column(
-                    modifier = Modifier.weight(1f),
-                ) {
+            GlassCard(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(
-                        text = "Include 'Needs review' notices",
-                        style = MaterialTheme.typography.bodyLarge,
+                        text = "Deadline reminders",
+                        style = MaterialTheme.typography.titleMedium,
                     )
                     Text(
-                        text = "By default only 'For you' notices are reminded.",
+                        text = "Get alerted before a notice is due. Offline, entirely on this phone.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        SquishSwitch(
+                            label = "Deadline reminders",
+                            checked = currentSettings.remindersEnabled,
+                            onCheckedChange = { viewModel.setRemindersEnabled(it) },
+                        )
+                        Text(
+                            text = if (currentSettings.remindersEnabled) "Reminders on" else "Reminders off",
+                            style = MaterialTheme.typography.bodyLarge,
+                            modifier = Modifier.weight(1f).padding(start = 12.dp),
+                        )
+                    }
+                    Divider()
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        SquishSwitch(
+                            modifier = Modifier.padding(end = 10.dp),
+                            label = "Include needs review",
+                            checked = currentSettings.includeNeedsReview,
+                            onCheckedChange = { viewModel.setIncludeNeedsReview(it) },
+                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(
+                                text = "Include 'Needs review' notices",
+                                style = MaterialTheme.typography.bodyLarge,
+                            )
+                            Text(
+                                text = "By default only 'For you' notices are reminded.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
                 }
             }
-            Divider()
-
             Text(
                 text = "Remind before due",
                 style = MaterialTheme.typography.bodyLarge,
@@ -325,7 +336,9 @@ fun ReminderSettingsScreen(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Checkbox(
+                        SquishSwitch(
+                            modifier = Modifier.padding(end = 10.dp),
+                            label = offsetLabel(offset.minutes) + " before due",
                             checked = offset.enabled,
                             onCheckedChange = { viewModel.setOffsetEnabled(offset.id, it) },
                         )
@@ -342,7 +355,7 @@ fun ReminderSettingsScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        IconButton(
+                        GlassIcon(
                             onClick = { viewModel.removeOffset(offset.id) },
                         ) {
                             Icon(
@@ -355,45 +368,35 @@ fun ReminderSettingsScreen(
                 }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                androidx.compose.material3.TextField(
-                    value = customMinutes,
-                    onValueChange = {
-                        customMinutes = it
-                        customError = null
-                    },
-                    label = { Text(text = "Add custom (minutes)") },
-                    modifier = Modifier.weight(1f),
-                )
-                Button(
-                    onClick = {
-                        val minutes = customMinutes.trim().toLongOrNull()
-                        when {
-                            minutes == null || minutes <= 0 -> {
-                                customError = "Enter a positive number of minutes"
+            var adding by remember { mutableStateOf(false) }
+            GlassOutline(onClick = { adding = true }) { Text("Add custom reminder") }
+            if (adding) androidx.compose.ui.window.Dialog(onDismissRequest = { adding = false }) {
+                var unit by remember { mutableStateOf("Minutes") }
+                DialogCard {
+                    Column(Modifier.verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text("Remind me before the deadline", style = MaterialTheme.typography.titleMedium)
+                        androidx.compose.material3.OutlinedTextField(customMinutes, {
+                            customMinutes = it.filter(Char::isDigit).take(8)
+                            customError = null
+                        }, label = { Text("Duration") }, singleLine = true,
+                            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number))
+                        Choice("Unit", unit, listOf("Minutes", "Hours", "Days")) { unit = it; customError = null }
+                        customError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                        GlassButton(onClick = {
+                            val minutes = (customMinutes.toLongOrNull() ?: 0) * when (unit) {
+                                "Days" -> 1440
+                                "Hours" -> 60
+                                else -> 1
                             }
-                            !viewModel.addOffset(minutes) -> {
-                                customError = "That offset already exists"
+                            when {
+                                minutes <= 0 -> customError = "Enter a positive duration"
+                                !viewModel.addOffset(minutes) -> customError = "This reminder already exists"
+                                else -> { customMinutes = ""; adding = false }
                             }
-                            else -> {
-                                customMinutes = ""
-                                customError = null
-                            }
-                        }
-                    },
-                ) {
-                    Text(text = "Add")
+                        }) { Text("Add reminder") }
+                        GlassTextButton(onClick = { adding = false; customError = null }) { Text("Cancel") }
+                    }
                 }
-            }
-            customError?.let { error ->
-                Text(
-                    text = error,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                )
             }
 
             Divider()
@@ -407,7 +410,7 @@ fun ReminderSettingsScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             if (!exactAllowed) {
-                TextButton(
+                GlassTextButton(
                     onClick = {
                         try {
                             context.startActivity(
@@ -430,7 +433,7 @@ fun ReminderSettingsScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error,
                 )
-                TextButton(
+                GlassTextButton(
                     onClick = {
                         try {
                             val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -462,8 +465,11 @@ fun ReminderSettingsScreen(
     }
 }
 
-private fun offsetLabel(minutes: Long): String = when {
-    minutes >= 60 * 24 -> "${minutes / 60 / 24} day(s)"
-    minutes >= 60 -> "${minutes / 60} hour(s)"
-    else -> "$minutes minute(s)"
+private fun offsetLabel(minutes: Long): String {
+    val (value, unit) = when {
+        minutes % 1440L == 0L -> minutes / 1440 to "day"
+        minutes % 60L == 0L -> minutes / 60 to "hour"
+        else -> minutes to "minute"
+    }
+    return "$value $unit" + if (value == 1L) "" else "s"
 }

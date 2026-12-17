@@ -134,6 +134,9 @@ interface WhatsAppDao {
      * Inserts a dedup key only if it has not been seen. Returns the row id, or
      * -1 when the message was already seen.
      */
+    @Query("SELECT EXISTS(SELECT 1 FROM whatsapp_seen_messages WHERE userId = :userId AND messageKey = :key)")
+    suspend fun hasSeen(userId: String, key: String): Boolean
+
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertSeen(entity: WhatsAppSeenMessageEntity): Long
 

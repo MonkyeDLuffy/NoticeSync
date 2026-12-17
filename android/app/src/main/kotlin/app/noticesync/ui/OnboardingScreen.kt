@@ -1,271 +1,94 @@
 package app.noticesync.ui
 
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TextField
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.unit.dp
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.runtime.livedata.observeAsState
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import app.noticesync.ProfileViewModel
+import app.noticesync.data.Profile
+import app.noticesync.data.ProfileResult
 
 @Composable
-fun OnboardingScreen(
-    viewModel: ProfileViewModel,
-    onComplete: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    var expanded by remember { mutableStateOf(false) }
-    val fullName = remember { mutableStateOf("") }
-    val username = remember { mutableStateOf("") }
-    val college = remember { mutableStateOf("") }
-    val courseBranch = remember { mutableStateOf("") }
-    var batchYear by remember { mutableStateOf(2024) }
-    var semester by remember { mutableStateOf(1) }
-    var section by remember { mutableStateOf("A") }
-    var batchYearExpanded by remember { mutableStateOf(false) }
-    var semesterExpanded by remember { mutableStateOf(false) }
-    var sectionExpanded by remember { mutableStateOf(false) }
-    val labGroup = remember { mutableStateOf("") }
-    val rollNumber = remember { mutableStateOf("") }
-    val erpNumber = remember { mutableStateOf("") }
-    val error = viewModel.result.observeAsState().value
+fun OnboardingScreen(viewModel: ProfileViewModel, onComplete: () -> Unit, modifier: Modifier = Modifier) {
+    Column(modifier.verticalScroll(rememberScrollState()).padding(16.dp)) {
+        ProfileForm(null, viewModel, onComplete)
+    }
+}
 
-    val years = (2020..2030).toList()
-    val semesters = (1..10).toList()
-    val sections = listOf("A", "B", "C", "D")
-
-    Column(
-        modifier = modifier.verticalScroll(rememberScrollState()).padding(16.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Card(
-            modifier = Modifier.fillMaxWidth(0.92f).padding(8.dp),
-        ) {
-            androidx.compose.foundation.layout.Column(
-                modifier = Modifier.padding(24.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Text(
-                    text = "Complete your profile",
-                    style = MaterialTheme.typography.headlineMedium,
-                )
-
-                Text(
-                    text = "Personal details",
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                )
-
-                TextField(
-                    value = fullName.value,
-                    onValueChange = { fullName.value = it },
-                    label = { Text(text = "Full name") },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                TextField(
-                    value = username.value,
-                    onValueChange = { username.value = it },
-                    label = { Text(text = "@username (unique)") },
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
-                Text(
-                    text = "Academic details",
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
-                )
-
-                TextField(
-                    value = college.value,
-                    onValueChange = { college.value = it },
-                    label = { Text(text = "College") },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                TextField(
-                    value = courseBranch.value,
-                    onValueChange = { courseBranch.value = it },
-                    label = { Text(text = "Course / branch") },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text(
-                        text = "Batch year",
-                        style = MaterialTheme.typography.labelMedium,
-                    )
-                    TextButton(
-                        onClick = { batchYearExpanded = true },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(text = batchYear.toString())
-                    }
-                    DropdownMenu(
-                        expanded = batchYearExpanded,
-                        onDismissRequest = { batchYearExpanded = false },
-                    ) {
-                        years.forEach { year ->
-                            DropdownMenuItem(
-                                onClick = { batchYear = year; batchYearExpanded = false },
-                                text = { Text(text = year.toString()) },
-                            )
-                        }
-                    }
-                }
-
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text(
-                        text = "Semester",
-                        style = MaterialTheme.typography.labelMedium,
-                    )
-                    TextButton(
-                        onClick = { semesterExpanded = true },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(text = semester.toString())
-                    }
-                    DropdownMenu(
-                        expanded = semesterExpanded,
-                        onDismissRequest = { semesterExpanded = false },
-                    ) {
-                        semesters.forEach { sem ->
-                            DropdownMenuItem(
-                                onClick = { semester = sem; semesterExpanded = false },
-                                text = { Text(text = sem.toString()) },
-                            )
-                        }
-                    }
-                }
-
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text(
-                        text = "Section",
-                        style = MaterialTheme.typography.labelMedium,
-                    )
-                    TextButton(
-                        onClick = { sectionExpanded = true },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(text = section)
-                    }
-                    DropdownMenu(
-                        expanded = sectionExpanded,
-                        onDismissRequest = { sectionExpanded = false },
-                    ) {
-                        sections.forEach { sec ->
-                            DropdownMenuItem(
-                                onClick = { section = sec; sectionExpanded = false },
-                                text = { Text(text = sec) },
-                            )
-                        }
-                    }
-                }
-
-                TextField(
-                    value = labGroup.value,
-                    onValueChange = { labGroup.value = it },
-                    label = { Text(text = "Lab group (optional)") },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
-                Text(
-                    text = "Optional IDs",
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
-                )
-                Text(
-                    text = "Roll number and ERP number are private and only shown to you.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                )
-                TextField(
-                    value = rollNumber.value,
-                    onValueChange = { rollNumber.value = it },
-                    label = { Text(text = "Roll number (optional, private)") },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                TextField(
-                    value = erpNumber.value,
-                    onValueChange = { erpNumber.value = it },
-                    label = { Text(text = "ERP number (optional, private)") },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
-                if (error is app.noticesync.data.ProfileResult.Conflict) {
-                    Text(
-                        text = error.message,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                } else if (error is app.noticesync.data.ProfileResult.Error) {
-                    Text(
-                        text = error.message,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
-
-                Button(
-                    onClick = {
-                        viewModel.saveProfile(
-                            fullName = fullName.value,
-                            username = username.value,
-                            college = college.value,
-                            courseBranch = courseBranch.value,
-                            batchYear = batchYear,
-                            semester = semester,
-                            section = section,
-                            labGroup = labGroup.value.takeIf { it.isNotBlank() },
-                            rollNumber = rollNumber.value.takeIf { it.isNotBlank() },
-                            erpNumber = erpNumber.value.takeIf { it.isNotBlank() },
-                        )
-                    },
-                    enabled = fullName.value.isNotBlank() &&
-                        username.value.isNotBlank() &&
-                        college.value.isNotBlank() &&
-                        courseBranch.value.isNotBlank() &&
-                        section.isNotBlank(),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(text = "Save profile")
-                }
-
-                TextButton(onClick = onComplete) {
-                    Text(text = "I'll do this later")
-                }
+@Composable
+fun Choice(label: String, value: String, options: List<String>, select: (String) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        GlassOutline(onClick = { open = true }, modifier = Modifier.fillMaxWidth()) {
+            Text(label)
+            Spacer(Modifier.weight(1f))
+            Text("$value  ▾")
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            options.forEach { item ->
+                DropdownMenuItem(text = { Text(item) }, onClick = { select(item); open = false })
             }
+        }
+    }
+}
+
+@Composable
+fun ProfileForm(profile: Profile?, viewModel: ProfileViewModel, cancel: () -> Unit) {
+    val result by viewModel.result.observeAsState()
+    var submitted by remember { mutableStateOf(false) }
+    val values = remember {
+        mutableStateListOf(profile?.fullName.orEmpty(), profile?.username.orEmpty(), profile?.college.orEmpty(),
+            profile?.courseBranch.orEmpty(), profile?.labGroup.orEmpty(), profile?.rollNumber.orEmpty(),
+            profile?.erpNumber.orEmpty())
+    }
+    var year by remember { mutableStateOf(profile?.batchYear ?: 2024) }
+    var semester by remember { mutableStateOf(profile?.semester ?: 1) }
+    var section by remember { mutableStateOf(profile?.section ?: "A") }
+    val saving = submitted && result == null && values.take(4).none { it.isBlank() }
+    var requested by remember { mutableStateOf(false) }
+    LaunchedEffect(result) {
+        if (requested && result is ProfileResult.Saved) cancel()
+    }
+    GlassCard {
+        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(if (profile == null) "Complete your profile" else "Edit profile", style = MaterialTheme.typography.headlineSmall)
+            listOf("Full name", "Username", "College", "Course / branch", "Lab group (optional)",
+                "Roll number", "ERP number").forEachIndexed { i, label ->
+                when (i) {
+                    0 -> Text("Personal details", style = MaterialTheme.typography.titleMedium)
+                    2 -> Text("Academic details", style = MaterialTheme.typography.titleMedium)
+                    4 -> {
+                        Choice("Batch year", "$year", (2020..2030).map { "$it" }) { year = it.toInt() }
+                        Choice("Semester", "$semester", (1..10).map { "$it" }) { semester = it.toInt() }
+                        Choice("Section", section, listOf("A","B","C","D")) { section = it }
+                    }
+                    5 -> Text("Optional IDs · Private", style = MaterialTheme.typography.titleMedium)
+                }
+                val message = when {
+                    submitted && i < 4 && values[i].isBlank() -> "Enter $label"
+                    requested && i == 1 -> (result as? ProfileResult.Conflict)?.message
+                    else -> null
+                }
+                OutlinedTextField(values[i], { values[i] = it }, label = { Text(label) },
+                    modifier = Modifier.fillMaxWidth(), singleLine = true, isError = message != null)
+                if (message != null) Text(message, color = MaterialTheme.colorScheme.error)
+            }
+            if (requested) (result as? ProfileResult.Error)?.let { Text(it.message, color = MaterialTheme.colorScheme.error) }
+            GlassButton(onClick = {
+                submitted = true
+                if (values.take(4).none { it.isBlank() }) {
+                    requested = true
+                    viewModel.saveProfile(values[0].trim(), values[1].trim(), values[2].trim(), values[3].trim(),
+                        year, semester, section, values[4].ifBlank { null }, values[5].ifBlank { null }, values[6].ifBlank { null })
+                }
+            }, enabled = !(requested && saving), modifier = Modifier.fillMaxWidth()) {
+                Text(if (requested && saving) "Saving…" else if (profile == null) "Save profile" else "Save changes")
+            }
+            GlassTextButton(onClick = cancel) { Text(if (profile == null) "I'll do this later" else "Cancel") }
         }
     }
 }

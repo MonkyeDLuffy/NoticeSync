@@ -1,5 +1,7 @@
 package app.noticesync.ui
 
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import android.content.ComponentName
 import android.content.Intent
 import android.os.Build
@@ -17,20 +19,15 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -68,6 +65,26 @@ fun WhatsAppAutoImportScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var accessGranted by remember { mutableStateOf(isWhatsAppNotificationAccessGranted(context)) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+
+    // Group-name filter: partial, case-insensitive match on the group/chat name.
+    val filteredChats = remember(chats, searchQuery) {
+        val query = searchQuery.trim()
+        if (query.isEmpty()) {
+            chats
+        } else {
+            chats.filter { app.noticesync.data.WhatsAppRules.matchesChatLabel(it.label, query) }
+        }
+    }
+
+    // Hidden while master is OFF; start fresh when it is turned back on.
+    LaunchedEffect(masterEnabled) {
+        if (masterEnabled == false) searchQuery = ""
+    }
+
+    val refreshScope = rememberCoroutineScope()
+    var refreshing by remember { mutableStateOf(false) }
+    var result by remember(masterEnabled, accessGranted) { mutableStateOf<String?>(null) }
 
     fun refreshAccess() {
         accessGranted = isWhatsAppNotificationAccessGranted(context)
@@ -115,13 +132,17 @@ fun WhatsAppAutoImportScreen(
         }
     }
 
+    androidx.activity.compose.BackHandler(onBack = onBack)
     Scaffold(
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        containerColor = androidx.compose.ui.graphics.Color.Transparent,
         modifier = modifier.fillMaxSize(),
         topBar = {
             TopAppBar(
+                colors = androidx.compose.material3.TopAppBarDefaults.topAppBarColors(containerColor = androidx.compose.ui.graphics.Color.Transparent),
                 title = { Text(text = "WhatsApp Auto-import") },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    GlassIcon(onClick = onBack) {
                         Icon(
                             imageVector = Icons.Default.ArrowBack,
                             contentDescription = "Back",
@@ -139,36 +160,49 @@ fun WhatsAppAutoImportScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item {
-                Card(modifier = Modifier.fillMaxWidth()) {
+                GlassCard(modifier = Modifier.fillMaxWidth()) {
                     Column(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
-                            text = "How this works",
+                            text = "Notification access",
                             style = MaterialTheme.typography.titleMedium,
                         )
                         Text(
-                            text = "Android grants phone-wide notification access: when allowed, " +
-                                "NoticeSync can see notifications from any app. NoticeSync only " +
-                                "processes WhatsApp notifications from chats you enable below, " +
-                                "entirely on this phone.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            text = if (accessGranted) {
+                                "Status: Granted — NoticeSync can receive WhatsApp notifications."
+                            } else {
+                                "Status: Not granted — enable NoticeSync notification access in Android settings."
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (accessGranted) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.error
+                            },
                         )
                         Text(
-                            text = "New chats start OFF. Disabled chats keep only their name, " +
-                                "type (group or DM), and conversation id; their message bodies are " +
-                                "not saved. Nothing is uploaded.",
+                            "Android grants access to all notifications. Only selected WhatsApp chats import locally. " +
+                                "New chats start off. Disabled chats retain only name, type and ID.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        if (!accessGranted) {
+                            GlassButton(onClick = { openNotificationAccessSettings() }) {
+                                Text(text = "Grant notification access")
+                            }
+                        } else {
+                            GlassOutline(onClick = { openNotificationAccessSettings() }) {
+                                Text(text = "Open notification access settings")
+                            }
+                        }
                     }
                 }
             }
 
             item {
-                Card(modifier = Modifier.fillMaxWidth()) {
+                GlassCard(modifier = Modifier.fillMaxWidth()) {
                     Column(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -196,7 +230,8 @@ fun WhatsAppAutoImportScreen(
                             if (masterEnabled == null) {
                                 CircularProgressIndicator()
                             } else {
-                                Switch(
+                                SquishSwitch(
+                                    label = "Auto-import from WhatsApp",
                                     checked = masterEnabled == true,
                                     onCheckedChange = { viewModel.setAutoImportEnabled(it) },
                                 )
@@ -206,81 +241,103 @@ fun WhatsAppAutoImportScreen(
                 }
             }
 
-            item {
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            text = "Notification access",
-                            style = MaterialTheme.typography.titleMedium,
-                        )
-                        Text(
-                            text = if (accessGranted) {
-                                "Status: Granted — NoticeSync can receive WhatsApp notifications."
-                            } else {
-                                "Status: Not granted — enable NoticeSync notification access in Android settings."
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = if (accessGranted) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.error
-                            },
-                        )
-                        if (!accessGranted) {
-                            Button(onClick = { openNotificationAccessSettings() }) {
-                                Text(text = "Grant notification access")
-                            }
-                        } else {
-                            OutlinedButton(onClick = { openNotificationAccessSettings() }) {
-                                Text(text = "Open notification access settings")
-                            }
-                        }
-                    }
-                }
-            }
-
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            // Detected groups + search sit directly below the master toggle.
+            // With the master OFF they are hidden entirely and nothing imports;
+            // per-group switches are kept in Room and return when master is ON again.
+            if (masterEnabled == true) item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "Detected chats",
+                        text = "Detected groups",
                         style = MaterialTheme.typography.titleMedium,
                     )
                     Text(
-                        text = "Chats appear here as WhatsApp notifications arrive while Auto-import is on. " +
-                            "Each group or DM must be switched ON individually.",
+                        text = "Turn on a group to import notices from active and new notifications. " +
+                            "For older messages, share or paste the text into NoticeSync.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    GlassOutline(onClick = {
+                        refreshing = true
+                        refreshScope.launch {
+                            try { result = viewModel.refreshNotifications() }
+                            finally { refreshing = false }
+                        }
+                    }, enabled = !refreshing && accessGranted, modifier = Modifier.fillMaxWidth()) {
+                        Text(if (refreshing) "Refreshing…" else "Refresh WhatsApp")
+                    }
+                    result?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        placeholder = { Text(text = "Search groups") },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.Search,
+                                contentDescription = null,
+                            )
+                        },
+                        trailingIcon = {
+                            if (searchQuery.isNotEmpty()) {
+                                GlassIcon(onClick = { searchQuery = "" }) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "Clear search",
+                                    )
+                                }
+                            }
+                        },
                     )
                 }
             }
 
-            if (chats.isEmpty()) {
-                item {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 24.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = "No chats detected yet",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            if (masterEnabled == true) {
+                if (chats.isEmpty()) {
+                    item {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 24.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "No groups detected yet — waiting for a WhatsApp " +
+                                    "group notification.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                } else if (filteredChats.isEmpty()) {
+                    item {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 24.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "No groups match \"${searchQuery.trim()}\"",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                } else {
+                    items(items = filteredChats, key = { it.chatKey }) { chat ->
+                        WhatsAppChatRow(
+                            chat = chat,
+                            toggleEnabled = masterEnabled != null,
+                            onToggle = { enabled ->
+                                viewModel.setChatEnabled(chat.chatKey, enabled)
+                            },
                         )
                     }
                 }
-            } else {
-                items(items = chats, key = { it.chatKey }) { chat ->
-                    WhatsAppChatRow(
-                        chat = chat,
-                        toggleEnabled = masterEnabled != null,
-                        onToggle = { enabled -> viewModel.setChatEnabled(chat.chatKey, enabled) },
-                    )
-                }
             }
+
+
         }
     }
 }
@@ -291,7 +348,7 @@ private fun WhatsAppChatRow(
     toggleEnabled: Boolean,
     onToggle: (Boolean) -> Unit,
 ) {
-    Card(modifier = Modifier.fillMaxWidth()) {
+    GlassCard(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -335,7 +392,8 @@ private fun WhatsAppChatRow(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            Switch(
+            SquishSwitch(
+                label = chat.displayLabel,
                 checked = chat.enabled && !chat.ambiguous,
                 enabled = !chat.ambiguous && toggleEnabled,
                 onCheckedChange = onToggle,

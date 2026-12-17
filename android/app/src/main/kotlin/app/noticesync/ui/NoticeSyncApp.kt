@@ -1,5 +1,7 @@
 package app.noticesync.ui
 
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.imePadding
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
@@ -101,6 +103,7 @@ fun NoticeSyncApp(
                 notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
         } else if (authState is AuthState.Unauthenticated) {
+            inboxViewModel.refreshUser()
             showInboxWithoutProfile.value = false
             showProfileState.value = false
             showInbox.value = false
@@ -127,115 +130,120 @@ fun NoticeSyncApp(
         onPendingImportConsumed()
     }
 
-    Scaffold(modifier = modifier.fillMaxSize()) { innerPadding ->
-        val contentModifier = Modifier.padding(innerPadding).fillMaxSize()
-        when (authState) {
-            AuthState.Checking -> LoadingIndicator(contentModifier)
-            AuthState.Unauthenticated -> AuthScreen(authViewModel, contentModifier)
-            AuthState.Authenticated -> {
-                val profileUi = profileViewModel.ui.observeAsState(ProfileUiState.Loading).value
-                val profile = if (profileUi is ProfileUiState.Loaded) profileUi.profile else null
-                val profileError = (profileUi as? ProfileUiState.Error)?.message
-                val onboarding = profileUi is ProfileUiState.Onboarding
+    NoticeTheme {
+        Scaffold(contentColor = androidx.compose.material3.MaterialTheme.colorScheme.onSurface, containerColor = androidx.compose.ui.graphics.Color.Transparent, modifier = modifier.fillMaxSize()) { innerPadding ->
+            val contentModifier = Modifier.padding(innerPadding).consumeWindowInsets(innerPadding).imePadding().fillMaxSize()
+            when (authState) {
+                AuthState.Checking -> LoadingIndicator(contentModifier)
+                AuthState.Unauthenticated -> AuthScreen(authViewModel, contentModifier.enterPage())
+                AuthState.Authenticated -> {
+                    val profileUi = profileViewModel.ui.observeAsState(ProfileUiState.Loading).value
+                    val profile = if (profileUi is ProfileUiState.Loaded) profileUi.profile else null
+                    val profileError = (profileUi as? ProfileUiState.Error)?.message
+                    val onboarding = profileUi is ProfileUiState.Onboarding
 
-                LaunchedEffect(
-                    profile?.id,
-                    profile?.courseBranch,
-                    profile?.batchYear,
-                    profile?.section,
-                ) {
-                    inboxViewModel.refreshUser()
-                    inboxViewModel.useProfile(profile)
-                    reminderViewModel.refreshUser()
-                    whatsAppViewModel.refreshUser()
-                }
+                    LaunchedEffect(
+                        profile?.id,
+                        profile?.courseBranch,
+                        profile?.batchYear,
+                        profile?.section,
+                    ) {
+                        inboxViewModel.refreshUser()
+                        inboxViewModel.useProfile(profile)
+                        reminderViewModel.refreshUser()
+                        whatsAppViewModel.refreshUser()
+                    }
 
-                LaunchedEffect(profileViewModel) {
-                    profileViewModel.loadProfile()
-                }
+                    LaunchedEffect(profileViewModel) {
+                        profileViewModel.loadProfile()
+                    }
 
-                when {
-                    showProfileState.value && profile != null -> {
-                        ProfileScreen(
-                            profile = profile,
-                            viewModel = profileViewModel,
-                            authViewModel = authViewModel,
-                            onBack = { showProfileState.value = false },
-                            modifier = contentModifier,
-                        )
-                    }
-                    showSettings.value -> {
-                        ReminderSettingsScreen(
-                            viewModel = reminderViewModel,
-                            onBack = { showSettings.value = false },
-                            modifier = contentModifier,
-                        )
-                    }
-                    showWhatsAppSettings.value -> {
-                        WhatsAppAutoImportScreen(
-                            viewModel = whatsAppViewModel,
-                            onBack = { showWhatsAppSettings.value = false },
-                            modifier = contentModifier,
-                        )
-                    }
-                    showSettingsMenu.value -> {
-                        SettingsScreen(
-                            onReminderSettings = { showSettings.value = true },
-                            onWhatsAppAutoImport = { showWhatsAppSettings.value = true },
-                            onBack = { showSettingsMenu.value = false },
-                            modifier = contentModifier,
-                        )
-                    }
-                    showInbox.value -> {
-                        NotificationInboxScreen(
-                            viewModel = reminderViewModel,
-                            profile = profile,
-                            pendingNoticeId = openNoticeId.value,
-                            onNoticeOpened = { noticeId ->
-                                openNoticeId.value = noticeId
-                                onPendingNoticeConsumed()
-                                showInbox.value = false
-                            },
-                            onBack = { showInbox.value = false },
-                            onSettings = { showSettings.value = true },
-                            modifier = contentModifier,
-                        )
-                    }
-                    onboarding && !showInboxWithoutProfile.value -> {
-                        OnboardingScreen(
-                            viewModel = profileViewModel,
-                            onComplete = { showInboxWithoutProfile.value = true },
-                            modifier = contentModifier,
-                        )
-                    }
-                    else -> {
-                        PersonalInboxScreen(
-                            viewModel = inboxViewModel,
-                            profile = profile,
-                            profileError = profileError,
-                            unreadCount = unreadCount,
-                            openNoticeId = openNoticeId.value,
-                            onOpenNoticeHandled = { openNoticeId.value = null },
-                            onChooseFile = {
-                                fileLauncher.launch(
-                                    arrayOf(
-                                        "application/pdf",
-                                        "image/*",
-                                        "text/plain",
-                                        "text/*",
-                                    ),
-                                )
-                            },
-                            onProfile = {
-                                showInboxWithoutProfile.value = false
-                                showProfileState.value = true
-                            },
-                            onInbox = { showInbox.value = true },
-                            onSettings = { showSettingsMenu.value = true },
-                            onRetryProfile = { profileViewModel.loadProfile() },
-                            onSignOut = { authViewModel.logout() },
-                            modifier = contentModifier,
-                        )
+                    when {
+                        profileUi is ProfileUiState.Loading -> LoadingIndicator(contentModifier)
+                        showProfileState.value && profile != null -> {
+                            ProfileScreen(
+                                profile = profile,
+                                viewModel = profileViewModel,
+                                authViewModel = authViewModel,
+                                onBack = { showProfileState.value = false },
+                                modifier = contentModifier.enterPage(),
+                            )
+                        }
+                        showSettings.value -> {
+                            ReminderSettingsScreen(
+                                viewModel = reminderViewModel,
+                                onBack = { showSettings.value = false },
+                                modifier = contentModifier.enterPage(),
+                            )
+                        }
+                        showWhatsAppSettings.value -> {
+                            WhatsAppAutoImportScreen(
+                                viewModel = whatsAppViewModel,
+                                onBack = { showWhatsAppSettings.value = false },
+                                modifier = contentModifier.enterPage(),
+                            )
+                        }
+                        showSettingsMenu.value -> {
+                            SettingsScreen(
+                                onReminderSettings = { showSettings.value = true },
+                                onWhatsAppAutoImport = { showWhatsAppSettings.value = true },
+                                onBack = { showSettingsMenu.value = false },
+                                modifier = contentModifier.enterPage(),
+                            )
+                        }
+                        showInbox.value -> {
+                            NotificationInboxScreen(
+                                viewModel = reminderViewModel,
+                                profile = profile,
+                                pendingNoticeId = openNoticeId.value,
+                                onNoticeOpened = { noticeId ->
+                                    openNoticeId.value = noticeId
+                                    onPendingNoticeConsumed()
+                                    showInbox.value = false
+                                },
+                                onBack = { showInbox.value = false },
+                                onSettings = { showSettings.value = true },
+                                modifier = contentModifier.enterPage(),
+                            )
+                        }
+                        onboarding && !showInboxWithoutProfile.value -> {
+                            OnboardingScreen(
+                                viewModel = profileViewModel,
+                                onComplete = { showInboxWithoutProfile.value = true },
+                                modifier = contentModifier.enterPage(),
+                            )
+                        }
+                        else -> {
+                            PersonalInboxScreen(
+                                viewModel = inboxViewModel,
+                                onRefresh = whatsAppViewModel::refreshNotifications,
+                                profile = profile,
+                                profileError = profileError,
+                                unreadCount = unreadCount,
+                                openNoticeId = openNoticeId.value,
+                                onOpenNoticeHandled = { openNoticeId.value = null },
+                                onChooseFile = {
+                                    fileLauncher.launch(
+                                        arrayOf(
+                                            "application/pdf",
+                                            "image/*",
+                                            "text/plain",
+                                            "text/*",
+                                        ),
+                                    )
+                                },
+                                onProfile = {
+                                    showInboxWithoutProfile.value = false
+                                    if (profileError != null) profileViewModel.loadProfile()
+                                    else showProfileState.value = profile != null
+                                },
+                                onInbox = { showInbox.value = true },
+                                onSettings = { showSettingsMenu.value = true },
+                                onRetryProfile = { profileViewModel.loadProfile() },
+                                onSignOut = { authViewModel.logout() },
+                                modifier = contentModifier.enterPage(),
+                            )
+                        }
                     }
                 }
             }

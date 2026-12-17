@@ -1,12 +1,13 @@
 package app.noticesync.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.draganddrop.dragAndDropTarget
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -22,16 +23,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.foundation.layout.*
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.graphics.Color
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
@@ -39,10 +38,8 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TextField
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -82,6 +79,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun PersonalInboxScreen(
     viewModel: PersonalInboxViewModel,
+    onRefresh: suspend () -> String,
     profile: Profile?,
     profileError: String?,
     unreadCount: Int = 0,
@@ -95,24 +93,34 @@ fun PersonalInboxScreen(
     onSignOut: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val notices by viewModel.notices.collectAsState()
+    val loaded by viewModel.notices.collectAsState()
+    val notices = loaded.orEmpty()
     val importState by viewModel.importState.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+    var refreshing by remember { mutableStateOf(false) }
+    val refresh: () -> Unit = {
+        if (!refreshing) {
+            refreshing = true
+            scope.launch {
+                val result = try { onRefresh() } finally { refreshing = false }
+                snackbarHostState.showSnackbar(result)
+            }
+        }
+    }
 
     var detailId by remember { mutableStateOf<String?>(null) }
     // A notice tapped from the notification/inbox opens its detail here once
     // the user's Room list has loaded. If it was deleted, safely clear it.
-    LaunchedEffect(openNoticeId, notices) {
+    LaunchedEffect(openNoticeId, loaded) {
+        if (loaded == null) return@LaunchedEffect
         val target = openNoticeId ?: return@LaunchedEffect
         if (notices.any { it.id == target }) {
             detailId = target
             onOpenNoticeHandled()
         } else {
-            // The notice may still be loading from Room; allow a brief grace
-            // period, then safely drop the open request (e.g. deleted notice).
-            kotlinx.coroutines.delay(800)
             onOpenNoticeHandled()
+            scope.launch { snackbarHostState.showSnackbar("This notice is no longer available") }
         }
     }
     var showPasteDialog by remember { mutableStateOf(false) }
@@ -180,6 +188,8 @@ fun PersonalInboxScreen(
     }
 
     Scaffold(
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        containerColor = androidx.compose.ui.graphics.Color.Transparent,
         modifier = modifier
             .fillMaxSize()
             .dragAndDropTarget(
@@ -195,9 +205,10 @@ fun PersonalInboxScreen(
         topBar = {
             if (detail != null) {
                 TopAppBar(
+                colors = androidx.compose.material3.TopAppBarDefaults.topAppBarColors(containerColor = androidx.compose.ui.graphics.Color.Transparent),
                     title = { Text(text = "Notice") },
                     navigationIcon = {
-                        IconButton(onClick = { detailId = null }) {
+                        GlassIcon(onClick = { detailId = null }) {
                             Icon(
                                 imageVector = Icons.Default.ArrowBack,
                                 contentDescription = "Back",
@@ -205,37 +216,27 @@ fun PersonalInboxScreen(
                         }
                     },
                     actions = {
-                        IconButton(onClick = { deleteWithUndo(detail) }) {
-                            Icon(
-                                imageVector = Icons.Default.Delete,
-                                contentDescription = "Delete notice",
-                            )
-                        }
+                        HoldDelete { deleteWithUndo(detail) }
                     },
                 )
             } else {
                 TopAppBar(
-                    title = { Text(text = "My notices") },
+                colors = androidx.compose.material3.TopAppBarDefaults.topAppBarColors(containerColor = androidx.compose.ui.graphics.Color.Transparent),
+                    title = { Text("My notices", style = MaterialTheme.typography.headlineSmall) },
                     actions = {
-                        TextButton(
-                            onClick = onInbox,
-                        ) {
-                            Text(text = "Inbox ($unreadCount unread)")
+                        GlassIcon(onClick = onInbox) {
+                            BadgedBox(badge = {
+                                if (unreadCount > 0) Badge { Text(if (unreadCount > 99) "99+" else "$unreadCount") }
+                            }) { Icon(Icons.Default.Notifications, "Notification inbox, $unreadCount unread") }
                         }
-                        TextButton(onClick = onProfile) {
-                            Text(text = "Profile")
-                        }
-                        TextButton(onClick = onSettings) {
-                            Text(text = "Settings")
-                        }
-                        TextButton(onClick = onSignOut) {
-                            Text(text = "Sign out")
-                        }
+                        GlassIcon(onClick = onProfile) { Icon(Icons.Default.Person, "Profile") }
+                        GlassIcon(onClick = onSettings) { Icon(Icons.Default.Settings, "Settings") }
+                        if (profile == null) GlassIcon(onClick = onSignOut) { Icon(Icons.Default.Logout, "Sign out") }
                     },
                 )
             }
         },
-        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+        snackbarHost = { SnackbarHost(hostState = snackbarHostState, modifier = Modifier.padding(bottom = 94.dp)) },
     ) { innerPadding ->
         if (detail != null) {
             PersonalNoticeDetail(
@@ -256,35 +257,42 @@ fun PersonalInboxScreen(
                     }
                     saved
                 },
-                onDelete = { deleteWithUndo(detail) },
+                onReview = { reviewNoticeId = detail.id; showReviewDialog = true },
                 onRegenerate = { viewModel.regenerateBody(detail) },
                 modifier = Modifier
                     .padding(innerPadding)
                     .fillMaxSize(),
             )
         } else {
-            InboxList(
-                notices = notices,
-                profile = profile,
-                profileError = profileError,
-                importState = importState,
-                dragActive = dragActive,
-                onChooseFile = onChooseFile,
-                onPasteText = { showPasteDialog = true },
-                onCreateNotice = { showCreateDialog = true },
-                onDismissImport = viewModel::dismissImportState,
-                onCancelImport = { viewModel.cancelImport() },
-                onOpenNotice = { detailId = it.id },
-                onReviewNotice = { notice ->
-                    reviewNoticeId = notice.id
-                    showReviewDialog = true
-                },
-                onProfile = onProfile,
-                onRetryProfile = onRetryProfile,
-                modifier = Modifier
-                    .padding(innerPadding)
-                    .fillMaxSize(),
-            )
+            if (loaded == null) androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth().padding(innerPadding))
+            else androidx.compose.material3.pulltorefresh.PullToRefreshBox(
+                isRefreshing = refreshing,
+                onRefresh = refresh,
+                modifier = Modifier.padding(innerPadding).fillMaxSize(),
+            ) {
+                InboxList(
+                    refresh = refresh,
+                    refreshing = refreshing,
+                    notices = notices,
+                    profile = profile,
+                    profileError = profileError,
+                    importState = importState,
+                    dragActive = dragActive,
+                    onChooseFile = onChooseFile,
+                    onPasteText = { showPasteDialog = true },
+                    onCreateNotice = { showCreateDialog = true },
+                    onDismissImport = viewModel::dismissImportState,
+                    onCancelImport = { viewModel.cancelImport() },
+                    onOpenNotice = { detailId = it.id },
+                    onReviewNotice = { notice ->
+                        reviewNoticeId = notice.id
+                        showReviewDialog = true
+                    },
+                    onProfile = onProfile,
+                    onRetryProfile = onRetryProfile,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
         }
     }
 
@@ -325,8 +333,8 @@ fun PersonalInboxScreen(
                     showReviewDialog = false
                     reviewNoticeId = null
                 },
-                onConfirm = { decision ->
-                    viewModel.confirmReviewDecision(reviewNotice, decision)
+                onConfirm = { corrected, decision ->
+                    viewModel.confirmReviewDecision(corrected, decision)
                     showReviewDialog = false
                     reviewNoticeId = null
                 },
@@ -337,6 +345,8 @@ fun PersonalInboxScreen(
 
 @Composable
 private fun InboxList(
+    refresh: () -> Unit,
+    refreshing: Boolean,
     notices: List<PersonalNotice>,
     profile: Profile?,
     profileError: String?,
@@ -353,138 +363,118 @@ private fun InboxList(
     onRetryProfile: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    LazyColumn(
-        modifier = modifier,
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        item {
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text(
-                        text = "Personal inbox",
-                        style = MaterialTheme.typography.titleMedium,
-                    )
-                    if (profile == null) {
-                        Text(
-                            text = profileError?.let {
-                                "Profile could not load ($it). Local notices are still available; relevance needs review."
-                            } ?: "Your class profile is not loaded yet, so relevance needs review.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            TextButton(onClick = onRetryProfile) {
-                                Text(text = "Retry profile")
-                            }
-                            TextButton(onClick = onProfile) {
-                                Text(text = "Complete profile")
+    val layer = rememberGraphicsLayer()
+    val behind = remember(layer) { Backdrop(layer) }
+    Box(modifier) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize().captureBehind(behind),
+            contentPadding = PaddingValues(16.dp, 10.dp, 16.dp, 120.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            item {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        if (profile != null) {
+                            Text("${profile.courseBranch}  ·  Batch ${profile.batchYear}  ·  Section ${profile.section}",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                        } else {
+                            Column {
+                                Text(
+                                    text = profileError?.let {
+                                        "Profile could not load ($it). Local notices are still available; relevance needs review."
+                                    } ?: "Your class profile is not loaded yet, so relevance needs review.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    GlassTextButton(onClick = onRetryProfile) {
+                                        Text(text = "Retry profile")
+                                    }
+                                    GlassTextButton(onClick = onProfile) {
+                                        Text(text = "Complete profile")
+                                    }
+                                }
                             }
                         }
-                    } else {
+                    }
+                    GlassIcon(onClick = refresh, enabled = !refreshing) {
+                        Icon(Icons.Default.Refresh, "Refresh WhatsApp notices")
+                    }
+                }
+            }
+
+            if (dragActive) {
+                item {
+                    GlassCard(modifier = Modifier.fillMaxWidth()) {
                         Text(
-                            text = "${profile.courseBranch} · Batch ${profile.batchYear} · Section ${profile.section}",
-                            style = MaterialTheme.typography.bodyMedium,
+                            text = "Drop a PDF or text file to import",
+                            modifier = Modifier.padding(20.dp),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+            }
+
+            if (importState !is InboxImportState.Idle) {
+                item {
+                    ImportStatusCard(
+                        state = importState,
+                        onDismiss = onDismissImport,
+                        onCancel = onCancelImport,
+                        onChooseFile = onChooseFile,
+                    )
+                }
+            }
+
+            if (notices.isEmpty()) {
+                item {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 40.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "No personal notices yet",
+                            style = MaterialTheme.typography.titleMedium,
                         )
                         Text(
-                            text = "Stored only on this phone. Not shared notices.",
-                            style = MaterialTheme.typography.bodySmall,
+                            text = "Import a PDF, paste text, or create one manually.",
+                            style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
-            }
-        }
-
-        if (dragActive) {
-            item {
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        text = "Drop a PDF or text file to import",
-                        modifier = Modifier.padding(20.dp),
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.primary,
+            } else {
+                items(items = notices, key = { it.id }) { notice ->
+                    PersonalNoticeCard(
+                        notice = notice,
+                        onClick = { onOpenNotice(notice) },
+                        onReview = { onReviewNotice(notice) },
                     )
                 }
             }
         }
-
-        if (importState !is InboxImportState.Idle) {
-            item {
-                ImportStatusCard(
-                    state = importState,
-                    onDismiss = onDismissImport,
-                    onCancel = onCancelImport,
-                )
-            }
-        }
-
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(
-                    onClick = onChooseFile,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(text = "Import PDF")
-                }
-                Text(
-                    text = "The picker also accepts a .txt file. Drag-and-drop works where Android provides it.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    OutlinedButton(
-                        onClick = onPasteText,
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text(text = "Paste text")
-                    }
-                    OutlinedButton(
-                        onClick = onCreateNotice,
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text(text = "Create notice")
+        CompositionLocalProvider(LocalBackdrop provides behind) {
+            Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(12.dp, 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(
+                    Triple("Import", Icons.Default.FileUpload, onChooseFile),
+                    Triple("Paste text", Icons.Default.ContentPaste, onPasteText),
+                    Triple("Create", Icons.Default.Add, onCreateNotice)
+                ).forEachIndexed { index, (label, icon, click) ->
+                    DockAction(click, Modifier.weight(1f), index == 0) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(icon, if (index == 2) "Create notice" else null)
+                            Text(label, maxLines = 1)
+                        }
                     }
                 }
-            }
-        }
-
-        if (notices.isEmpty()) {
-            item {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 40.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        text = "No personal notices yet",
-                        style = MaterialTheme.typography.titleMedium,
-                    )
-                    Text(
-                        text = "Import a PDF, paste text, or create one manually.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-        } else {
-            items(items = notices, key = { it.id }) { notice ->
-                PersonalNoticeCard(
-                    notice = notice,
-                    onClick = { onOpenNotice(notice) },
-                    onReview = { onReviewNotice(notice) },
-                )
             }
         }
     }
@@ -492,11 +482,12 @@ private fun InboxList(
 
 @Composable
 private fun ImportStatusCard(
+    onChooseFile: () -> Unit,
     state: InboxImportState,
     onDismiss: () -> Unit,
     onCancel: () -> Unit = {},
 ) {
-    Card(modifier = Modifier.fillMaxWidth()) {
+    GlassCard(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -513,7 +504,7 @@ private fun ImportStatusCard(
                     )
                     LinearProgressIndicator(
                         modifier = Modifier.fillMaxWidth(),
-                        progress = state.progress,
+                        progress = { state.progress },
                     )
                 }
             }
@@ -577,15 +568,18 @@ private fun ImportStatusCard(
             }
             is InboxImportState.Idle -> Unit
         }
+        if (state is InboxImportState.Failed || state is InboxImportState.OcrNeeded) {
+            GlassOutline(onClick = onChooseFile) { Text("Choose another file") }
+        }
         if (state is InboxImportState.Importing) {
-            TextButton(
+            GlassTextButton(
                 onClick = onCancel,
                 modifier = Modifier.align(Alignment.End),
             ) {
                 Text(text = "Cancel")
             }
         } else if (state !is InboxImportState.Importing && state !is InboxImportState.Idle) {
-            TextButton(onClick = onDismiss, modifier = Modifier.align(Alignment.End)) {
+            GlassTextButton(onClick = onDismiss, modifier = Modifier.align(Alignment.End)) {
                 Text(text = "Dismiss")
             }
         }
@@ -599,7 +593,7 @@ private fun PersonalNoticeCard(
     onClick: () -> Unit,
     onReview: (() -> Unit)? = null,
 ) {
-    Card(
+    GlassCard(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick),
@@ -632,31 +626,21 @@ private fun PersonalNoticeCard(
             )
             notice.deadlineIso?.let { deadline ->
                 Text(
-                    text = "Deadline: ${NoticeDateHelper.formatIsoToLocal(deadline) ?: deadline}",
+                    text = "Due · ${NoticeDateHelper.formatIsoToLocal(deadline) ?: deadline}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary,
                 )
             }
             Text(
-                text = if (notice.intendedAudience.isBlank()) {
-                    "Audience: not stated"
-                } else {
-                    "Audience: ${notice.intendedAudience}"
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Text(
                 text = "Created: ${NoticeDateHelper.formatLocal(java.util.Date(notice.createdAt)) ?: "Unknown"}",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            // Review action for unreviewed "Needs review" notices.
+            // Keep review available for unresolved notices, including older saved rows.
             if (notice.relevance == NoticeRelevance.NEEDS_REVIEW &&
-                notice.reviewDecision == ReviewDecision.NONE &&
                 onReview != null
             ) {
-                TextButton(
+                GlassTextButton(
                     onClick = onReview,
                     modifier = Modifier.align(Alignment.Start),
                 ) {
@@ -672,8 +656,7 @@ fun RelevanceBadge(relevance: NoticeRelevance) {
     val colors = when (relevance) {
         NoticeRelevance.FOR_YOU -> MaterialTheme.colorScheme.primaryContainer to
             MaterialTheme.colorScheme.onPrimaryContainer
-        NoticeRelevance.NOT_YOURS -> MaterialTheme.colorScheme.errorContainer to
-            MaterialTheme.colorScheme.onErrorContainer
+        NoticeRelevance.NOT_YOURS -> Color(0xffffdfc4) to Color(0xff973600)
         NoticeRelevance.NEEDS_REVIEW -> MaterialTheme.colorScheme.tertiaryContainer to
             MaterialTheme.colorScheme.onTertiaryContainer
     }
@@ -695,10 +678,49 @@ fun RelevanceBadge(relevance: NoticeRelevance) {
 private fun PersonalNoticeDetail(
     notice: PersonalNotice,
     onSave: (title: String, body: String, audience: String, deadline: String?) -> Boolean,
-    onDelete: () -> Unit,
+    onReview: () -> Unit,
     onRegenerate: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
+    var editing by remember(notice.id) { mutableStateOf(false) }
+    BackHandler(enabled = editing) { editing = false }
+    if (!editing) {
+        var expanded by remember(notice.id) { mutableStateOf(false) }
+        Column(modifier.enterPage().verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            GlassCard(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    RelevanceBadge(notice.relevance)
+                    Text(notice.title, style = MaterialTheme.typography.headlineSmall)
+                    val summary = remember(notice.body, notice.originalText != null) {
+                        if (notice.originalText == null) notice.body else notice.body
+                            .replace(" What to do: ", "\n\nWhat to do: ")
+                            .replace(" How to do it: ", "\n\nHow to do it: ")
+                    }
+                    Text(summary, style = MaterialTheme.typography.bodyLarge)
+                    Text("Audience · " + notice.intendedAudience.ifBlank { "Not stated" })
+                    Text("Due · " + (NoticeDateHelper.formatIsoToLocal(notice.deadlineIso) ?: "No deadline"),
+                        color = MaterialTheme.colorScheme.primary)
+                    Text("Source · " + (notice.sourceName ?: notice.source.label), style = MaterialTheme.typography.bodySmall)
+                    Text("Created · " + NoticeDateHelper.formatLocal(java.util.Date(notice.createdAt)),
+                        style = MaterialTheme.typography.bodySmall)
+                    if (!notice.originalText.isNullOrBlank()) {
+                        GlassTextButton(onClick = { expanded = !expanded }) {
+                            Text(if (expanded) "Hide original text" else "View original text")
+                        }
+                        androidx.compose.animation.AnimatedVisibility(visible = expanded) {
+                            Text(notice.originalText.orEmpty())
+                        }
+                    }
+                }
+            }
+            GlassButton(onClick = { editing = true }, modifier = Modifier.fillMaxWidth()) { Text("Edit notice") }
+            GlassOutline(onClick = onReview, modifier = Modifier.fillMaxWidth()) {
+                Text(if (notice.reviewDecision == ReviewDecision.NONE) "Review notice" else "Change review decision")
+            }
+        }
+        return
+    }
     var title by remember(notice.id) { mutableStateOf(notice.title) }
     var body by remember(notice.id) { mutableStateOf(notice.body) }
     var originalTextVisible by remember(notice.id) { mutableStateOf(false) }
@@ -719,8 +741,8 @@ private fun PersonalNoticeDetail(
 
     Column(
         modifier = modifier
-            .verticalScroll(rememberScrollState())
             .imePadding()
+            .verticalScroll(rememberScrollState())
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -737,18 +759,18 @@ private fun PersonalNoticeDetail(
             )
         }
         Text(
-            text = "This notice is stored locally in your inbox and was not published.",
+            text = "Saved on this phone",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
 
-        TextField(
+        OutlinedTextField(
             value = title,
             onValueChange = { title = it; error = null },
             label = { Text(text = "Title") },
             modifier = Modifier.fillMaxWidth(),
         )
-        TextField(
+        OutlinedTextField(
             value = body,
             onValueChange = { body = it; error = null },
             label = { Text(text = "Body") },
@@ -766,7 +788,7 @@ private fun PersonalNoticeDetail(
                     text = "Original text",
                     style = MaterialTheme.typography.labelMedium,
                 )
-                TextButton(
+                GlassTextButton(
                     onClick = { originalTextVisible = !originalTextVisible },
                 ) {
                     Text(
@@ -783,7 +805,7 @@ private fun PersonalNoticeDetail(
                 )
             }
         }
-        TextField(
+        OutlinedTextField(
             value = audience,
             onValueChange = { audience = it; error = null },
             label = { Text(text = "Intended audience") },
@@ -810,20 +832,12 @@ private fun PersonalNoticeDetail(
             )
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (onRegenerate != null && notice.originalText?.isNotBlank() == true) {
-                TextButton(onClick = onRegenerate) {
-                    Text(text = "Regenerate summary")
-                }
+        Column(Modifier.fillMaxWidth()) {
+            GlassTextButton(onClick = { editing = false }) { Text("Cancel") }
+            if (onRegenerate != null && !notice.originalText.isNullOrBlank()) {
+                GlassTextButton(onClick = onRegenerate) { Text("Regenerate summary") }
             }
-            TextButton(onClick = onDelete) {
-                Text(text = "Delete")
-            }
-            Button(
+            GlassButton(
                 onClick = {
                     if (!deadlineValid) {
                         error = "Deadline is not a valid date/time."
@@ -852,9 +866,9 @@ private fun PasteTextDialog(
             dismissOnClickOutside = true,
         ),
     ) {
-        Card(modifier = Modifier.fillMaxWidth()) {
+        DialogCard(modifier = Modifier.fillMaxWidth()) {
             Column(
-                modifier = Modifier.padding(20.dp),
+                modifier = Modifier.verticalScroll(rememberScrollState()).padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text(
@@ -866,11 +880,12 @@ private fun PasteTextDialog(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                TextField(
+                OutlinedTextField(
                     value = text,
                     onValueChange = { text = it },
                     label = { Text(text = "Notice text") },
-                    minLines = 6,
+                    minLines = 4,
+                    supportingText = { if (text.isBlank()) Text("Paste a message to import it") },
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(max = 320.dp),
@@ -879,14 +894,14 @@ private fun PasteTextDialog(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    TextButton(onClick = onDismiss) {
+                    GlassTextButton(onClick = onDismiss) {
                         Text(text = "Cancel")
                     }
-                    Button(
+                    GlassButton(
                         onClick = { onImport(text) },
                         enabled = text.isNotBlank(),
                     ) {
-                        Text(text = "Save to inbox")
+                        Text(text = "Import")
                     }
                 }
             }
@@ -920,29 +935,29 @@ private fun EditNoticeDialog(
             dismissOnClickOutside = true,
         ),
     ) {
-        Card(modifier = Modifier.fillMaxWidth()) {
+        DialogCard(modifier = Modifier.fillMaxWidth()) {
             Column(
                 modifier = Modifier
                     .padding(20.dp)
-                    .verticalScroll(rememberScrollState())
-                    .imePadding(),
+                    .imePadding()
+                    .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text(text = title, style = MaterialTheme.typography.headlineSmall)
-                TextField(
+                OutlinedTextField(
                     value = noticeTitle,
                     onValueChange = { noticeTitle = it; error = null },
                     label = { Text(text = "Title") },
                     modifier = Modifier.fillMaxWidth(),
                 )
-                TextField(
+                OutlinedTextField(
                     value = body,
                     onValueChange = { body = it; error = null },
                     label = { Text(text = "Body") },
                     minLines = 4,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                TextField(
+                OutlinedTextField(
                     value = audience,
                     onValueChange = { audience = it; error = null },
                     label = { Text(text = "Intended audience") },
@@ -966,10 +981,10 @@ private fun EditNoticeDialog(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    TextButton(onClick = onDismiss) {
+                    GlassTextButton(onClick = onDismiss) {
                         Text(text = "Cancel")
                     }
-                    Button(
+                    GlassButton(
                         onClick = {
                             if (!deadlineValid) {
                                 error = "Deadline is not a valid date/time."
@@ -991,11 +1006,12 @@ private fun EditNoticeDialog(
 private fun ReviewNoticeDialog(
     notice: PersonalNotice,
     onDismiss: () -> Unit,
-    onConfirm: (ReviewDecision) -> Unit,
+    onConfirm: (PersonalNotice, ReviewDecision) -> Unit,
 ) {
     var audience by remember(notice.id) { mutableStateOf(notice.intendedAudience) }
     var deadlineIso by remember(notice.id) { mutableStateOf(notice.deadlineIso) }
-    var decision by remember(notice.id) { mutableStateOf(ReviewDecision.NONE) }
+    var decision by remember(notice.id) { mutableStateOf(notice.reviewDecision) }
+    var summary by remember(notice.id) { mutableStateOf(notice.body) }
     var error by remember(notice.id) { mutableStateOf<String?>(null) }
 
     // Specific issues that need attention, shown separately from audience relevance.
@@ -1015,12 +1031,12 @@ private fun ReviewNoticeDialog(
             dismissOnClickOutside = false,
         ),
     ) {
-        Card(modifier = Modifier.fillMaxWidth()) {
+        DialogCard(modifier = Modifier.fillMaxWidth()) {
             Column(
                 modifier = Modifier
                     .padding(20.dp)
-                    .verticalScroll(rememberScrollState())
-                    .imePadding(),
+                    .imePadding()
+                    .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 Text(
@@ -1033,6 +1049,8 @@ private fun ReviewNoticeDialog(
                     fontWeight = FontWeight.SemiBold,
                 )
 
+                Text("You can change this decision from the notice later.", style = MaterialTheme.typography.bodySmall)
+                if (issues.isEmpty()) Text("Check whether the audience matches your class.")
                 if (issues.isNotEmpty()) {
                     Text(
                         text = "These details need your attention:",
@@ -1047,7 +1065,9 @@ private fun ReviewNoticeDialog(
                     }
                 }
 
-                TextField(
+                OutlinedTextField(value = summary, onValueChange = { summary = it },
+                    label = { Text("Summary") }, modifier = Modifier.fillMaxWidth(), maxLines = 4)
+                OutlinedTextField(
                     value = audience,
                     onValueChange = { audience = it; error = null },
                     label = { Text(text = "Intended audience") },
@@ -1104,18 +1124,18 @@ private fun ReviewNoticeDialog(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    TextButton(onClick = onDismiss) {
+                    GlassTextButton(onClick = onDismiss) {
                         Text(text = "Cancel")
                     }
-                    Button(
+                    GlassButton(
                         onClick = {
                             if (decision == ReviewDecision.NONE) {
                                 error = "Select For me or Not for me before confirming."
                             } else {
-                                onConfirm(decision)
+                                onConfirm(notice.copy(intendedAudience = audience.trim(), deadlineIso = deadlineIso, body = summary.trim()), decision)
                             }
                         },
-                        enabled = decision != ReviewDecision.NONE,
+                        enabled = decision != ReviewDecision.NONE && summary.isNotBlank(),
                     ) {
                         Text(text = "Confirm review")
                     }

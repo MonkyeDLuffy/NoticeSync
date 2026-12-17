@@ -71,6 +71,21 @@ class WhatsAppAutoImportViewModel(
         }
     }
 
+    private val scanMutex = Mutex()
+
+    suspend fun refreshNotifications(): String {
+        val userId = _userId.value ?: return "Sign in to refresh WhatsApp."
+        return scanMutex.withLock {
+            try {
+                WhatsAppNotificationListener.refresh(getApplication(), userId)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                "Could not refresh WhatsApp. Check notification access and retry."
+            }
+        }
+    }
+
     fun setAutoImportEnabled(enabled: Boolean) {
         val userId = _userId.value ?: return
         viewModelScope.launch {
@@ -79,6 +94,7 @@ class WhatsAppAutoImportViewModel(
                     repository.setAutoImportEnabled(userId, enabled)
                 }
             }
+            if (enabled && _userId.value == userId) refreshNotifications()
         }
     }
 
@@ -90,6 +106,7 @@ class WhatsAppAutoImportViewModel(
                     repository.setChatEnabled(userId, chatKey, enabled)
                 }
             }
+            if (enabled && _userId.value == userId) refreshNotifications()
         }
     }
 }

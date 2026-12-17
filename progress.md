@@ -440,3 +440,53 @@ The app uses Supabase **only for Auth**. No custom Supabase Postgres tables, Pos
 - Committed 102 source files (android/, api/, AGENTS.md, progress.md, supabase-setup.sql, .gitignore). Machine-specific/ignored items excluded: `.idea/`, `.DS_Store`, `android/local.properties`, `api/node_modules/`, build outputs/APK.
 - Added remote `origin` = `https://github.com/MonkyeDLuffy/NoticeSync.git`, branched to `main`, and pushed `main` to origin (`git push -u origin main`) → **success**; `main` now tracks `origin/main`.
 - Remote repo: https://github.com/MonkyeDLuffy/NoticeSync.git
+
+## 2026-12-17 · Compose redesign and CMF checks
+
+### Changes made
+- MainActivity.kt, ui/Glass.kt and ui/NoticeSyncApp.kt add edge-to-edge rendering, light/dark palettes, translucent gradients and highlights, backed modal surfaces, press springs, page entry motion, loading and inset handling. The glass effect uses drawing and compositing without a live backdrop blur.
+- ui/PersonalInboxScreen.kt, ui/DeadlinePicker.kt and PersonalInboxViewModel.kt update inbox actions and badges, detail/edit navigation, import and review dialogs, native calendar/time selection and local preview. Review now saves audience, summary and deadline with the decision before reconciling reminders. Edits respect the saved decision. No database migration or API change.
+- AuthViewModel.kt, ui/AuthScreen.kt, ui/OnboardingScreen.kt and ui/ProfileScreen.kt add auth request state, validation and shared profile fields, anchored choices, prefill and Back handling.
+- ui/SettingsScreen.kt, ui/ReminderScreens.kt and ui/WhatsAppAutoImportScreen.kt update navigation, inbox actions, permission status, duration and unit popup, and master-controlled search. Preserved the existing uncommitted WhatsApp work and connected search to the tested matchesChatLabel helper.
+
+### Checks run
+- Android Studio bundled Java failed Gradle configuration. Using ~/.noticesync-jdk and local SDK, offline assembleDebug and testDebugUnitTest with --rerun-tasks passed. 37 tests passed including WhatsApp partial matching. git diff --check passed.
+- CMF debug APK updated with adb install -r. Tested saved-session launch, Profile → Edit with prefilled choices and scroll, Back, Import picker and return, Paste text dialog and Cancel, Create notice with Tomorrow and calendar/time dialogs, saved a temporary notice, reviewed For me with deadline removal and verified For you and No deadline. Opened Edit and backed out. Deleted only the temporary notice.
+- Opened Notification inbox, reminder settings and custom reminder popup. WhatsApp master OFF → ON, search input, Clear, then restored OFF. No detected chats available. Separate temporary UI build without service credentials verified sign-in/create account switching, password visibility and system Back, then was uninstalled. The regular debug session remained signed in.
+- CMF debug gfxinfo during development recorded 24/858 janky frames across navigation and 3/1054 across repeated profile scrolls. These are sample runs before final polish. Zero stutter and release performance are unverified.
+- Unverified on this pass: live authentication or registration, onboarding/profile save, real PDF/image OCR, completed paste/share import, populated group filtering and selection persistence, custom reminder persistence and delivery, disabled permissions, light-mode and small-device layouts.
+- Reinstalled final APK on CMF, verified My notices → Notification inbox → existing PDF notice → View original text and Back.
+
+### Next step
+- Profile a release-equivalent CMF build with repeated cold and warm inbox → profile → settings transitions, inspect slow frames in a system trace, then repeat with a populated inbox and the remaining unverified import and account flows.
+
+## 2026-12-17 · White and cyan glass revision
+
+### Changes made
+- MainActivity.kt, ui/Glass.kt and ui/WaterLens.kt use a white canvas even in device dark mode, light system bars, cyan controls, animated highlights and an Android 13+ AGSL capsule lens. Floating inbox actions sample the recorded list graphics layer. Inline controls use local light and tint. Android 12 and older use translucent gradients.
+- ui/PersonalInboxScreen.kt moves import, paste and create to floating controls, updates the orange Not yours badge, keeps green For you and amber Needs review, and adds hold-to-delete with Undo above the controls.
+- Inspected React Bits HoldButton-JS-CSS, TimeWheel-JS-CSS and SquishSwitch-JS-CSS directly from the component registry. Ported the interactions to native Compose in ui/MotionControls.kt. Wired the wheel into ui/DeadlinePicker.kt and switches into ui/ReminderScreens.kt and ui/WhatsAppAutoImportScreen.kt. No React runtime or Node project added.
+- ui/ProfileScreen.kt now groups identity, academic fields and private IDs, with initials and separate edit/sign-out actions.
+
+### Checks run
+- Final offline debug assemble and unit tests with --rerun-tasks passed, 37/37. Updated CMF with adb install -r. Verified profile and prefilled edit, Back, WhatsApp master OFF → ON → OFF and original state restored. Checked minute swipe, AM/PM tap and deadline transfer to Create. A short hold left a temporary notice intact. A full hold deleted that test notice and displayed Undo.
+- An isolated CMF test build with 60 synthetic notices verified the orange badge and changing refracted content beneath the floating controls at two scroll positions. Removed only that temporary package and reopened the regular debug app. git diff --check passed.
+- Unverified in this revision: older Android fallback, 24-hour device mode, live chat switch persistence, accessibility services, full release performance and zero stutter.
+
+### Next step
+- Profile scroll and gesture latency on a release-equivalent CMF build with a long inbox, then verify the fallback on Android 12 and the 24-hour wheel.
+
+## 2026-12-17 · NOTICE icon and WhatsApp refresh
+
+### Changes made
+- AndroidManifest.xml, res/drawable-nodpi/notice_mark.png, res/mipmap-anydpi/notice_icon.xml and res/mipmap-anydpi-v26/notice_icon.xml use the supplied transparent orange mark over white for standard and round launchers.
+- WhatsAppNotificationListener.kt, WhatsAppAutoImportViewModel.kt and data/WhatsAppData.kt rescan active WhatsApp notifications on connection, opt-in and manual refresh. Live and replayed posts share account checks, chat settings and dedup. Room commits the notice and hash together. No schema change.
+- ui/NoticeSyncApp.kt, ui/PersonalInboxScreen.kt and ui/WhatsAppAutoImportScreen.kt provide pull-to-refresh, inbox refresh icon and WhatsApp settings refresh with status. Only available notification text is accessible. Chat history and hidden/cleared messages require manual share or paste.
+
+### Checks run
+- Offline debug build and unit tests passed. Installed on CMF with adb install -r. Regular inbox refresh icon produced status feedback. PNG byte comparison and git diff --check passed.
+- Temporary isolated CMF build used a fake session, simulated notification access and synthetic Android notifications. Verified master off, new chat off, enabled group import, disabled group, other account, ordinary conversation, four concurrent replays yielding one notice, repeat refresh dedup and disable. Verified launcher drawable through Android PackageManager. Removed test package.
+- Unverified: real WhatsApp sender and notification replay, pull gesture, settings refresh button and Android 7 launcher appearance. No live group choices or permission grants changed during this task.
+
+### Next step
+- On CMF with a second phone, send a notice to an enabled test group and another to an OFF group. Confirm only the enabled notice appears and both refresh controls leave the count unchanged.

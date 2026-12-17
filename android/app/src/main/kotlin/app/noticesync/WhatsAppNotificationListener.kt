@@ -3,7 +3,10 @@ package app.noticesync
 import android.app.Notification
 import android.content.ComponentName
 import android.content.Context
-import android.os.Build
+import androidx.room.withTransaction
+import java.lang.ref.WeakReference
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withContext
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
@@ -77,17 +80,65 @@ internal fun effectiveNotificationPackage(
  */
 class WhatsAppNotificationListener : NotificationListenerService() {
 
+    companion object {
+        @Volatile private var connected = WeakReference<WhatsAppNotificationListener>(null)
+
+        suspend fun refresh(context: Context, userId: String): String = withContext(Dispatchers.IO) {
+            val repository = WhatsAppRepository(NoticeSyncDatabase.get(context).whatsAppDao())
+            if (SessionStore(context).userId != userId || !repository.isAutoImportEnabled(userId)) {
+                return@withContext "Auto-import is off. Enable it in Settings → WhatsApp Auto-import."
+            }
+            if (!isWhatsAppNotificationAccessGranted(context)) {
+                return@withContext "Grant notification access in WhatsApp Auto-import."
+            }
+            val service = connected.get()
+            if (service == null) {
+                requestRebind(ComponentName(context, WhatsAppNotificationListener::class.java))
+                return@withContext "Reconnecting to notifications. Try again shortly."
+            }
+            val active = service.activeNotifications
+                ?: return@withContext "Notifications unavailable. Try again."
+            var found = false
+            var imported = 0
+            var incomplete = false
+            for (entry in active) {
+                val notification = entry.notification ?: continue
+                val pkg = effectiveNotificationPackage(context, entry.packageName, notification)
+                if (pkg !in WHATSAPP_PACKAGES) continue
+                found = true
+                try {
+                    imported += WhatsAppImportEngine.processNow(context, pkg, entry.tag, notification, userId)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    incomplete = true
+                }
+            }
+            when {
+                incomplete -> "Some notifications could not be checked. Try again."
+                !found -> "No active WhatsApp notifications."
+                imported > 0 -> "Imported $imported new WhatsApp notice" + if (imported == 1) "" else "s"
+                repository.getChats(userId).none { it.enabled && !it.ambiguous } -> "Choose a detected chat to start importing."
+                else -> "Up to date. No new notices in active notifications."
+            }
+        }
+    }
+
     override fun onListenerConnected() {
         super.onListenerConnected()
-        if (!isWhatsAppNotificationAccessGranted(this)) return
-        val active = try {
-            activeNotifications
-        } catch (_: Exception) {
-            null
-        }
-        active?.forEach { sbn ->
-            dispatch(sbn)
-        }
+        connected = WeakReference(this)
+        val user = SessionStore(this).userId ?: return
+        WhatsAppImportEngine.scanOnConnect(applicationContext, user)
+    }
+
+    override fun onListenerDisconnected() {
+        if (connected.get() === this) connected.clear()
+        super.onListenerDisconnected()
+    }
+
+    override fun onDestroy() {
+        if (connected.get() === this) connected.clear()
+        super.onDestroy()
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
@@ -105,7 +156,7 @@ class WhatsAppNotificationListener : NotificationListenerService() {
             packageName = effectivePackage,
             tag = sbn.tag,
             notification = notification,
-            postTime = sbn.postTime,
+            userId = SessionStore(this).userId ?: return,
         )
     }
 }
@@ -120,17 +171,21 @@ object WhatsAppImportEngine {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mutex = Mutex()
 
+    fun scanOnConnect(context: Context, userId: String) {
+        scope.launch { runCatching { WhatsAppNotificationListener.refresh(context, userId) } }
+    }
+
     fun onNotification(
         context: Context,
         packageName: String,
         tag: String?,
         notification: Notification,
-        postTime: Long = System.currentTimeMillis(),
+        userId: String,
     ) {
         val appContext = context.applicationContext
         scope.launch {
             try {
-                processNow(appContext, packageName, tag, notification, postTime)
+                processNow(appContext, packageName, tag, notification, userId)
             } catch (_: Exception) {
                 // Never crash the listener service on a malformed notification.
             }
@@ -142,46 +197,37 @@ object WhatsAppImportEngine {
         packageName: String,
         tag: String?,
         notification: Notification,
-        postTime: Long = System.currentTimeMillis(),
-    ) {
-        mutex.withLock {
-            processLocked(context, packageName, tag, notification, postTime)
-        }
-    }
-
-    private suspend fun processLocked(
-        context: Context,
-        packageName: String,
-        tag: String?,
-        notification: Notification,
-        postTime: Long,
-    ) {
-        if (!isWhatsAppNotificationAccessGranted(context)) return
-        val userId = SessionStore(context).userId?.takeIf { it.isNotBlank() } ?: return
+        userId: String,
+    ): Int = mutex.withLock {
+        var imported = 0
+        val session = SessionStore(context)
+        if (!isWhatsAppNotificationAccessGranted(context) || session.userId != userId) return@withLock 0
         val database = NoticeSyncDatabase.get(context)
         val whatsAppRepository = WhatsAppRepository(database.whatsAppDao())
 
         // Master toggle off: do not process (detect or import) anything.
-        if (!whatsAppRepository.isAutoImportEnabled(userId)) return
+        if (!whatsAppRepository.isAutoImportEnabled(userId)) return@withLock imported
 
         val parsed = WhatsAppNotificationParser.parse(
             packageName = packageName,
             tag = tag,
             notification = notification,
-        ) ?: return
+        ) ?: return@withLock imported
 
         val now = System.currentTimeMillis()
-        val chat = whatsAppRepository.recordDetectedChat(
-            userId = userId,
-            chatKey = parsed.chatKey,
-            stableId = parsed.stableId,
-            label = parsed.label,
-            type = parsed.type,
-            now = now,
-        )
+        val chat = database.withTransaction {
+            whatsAppRepository.recordDetectedChat(
+                userId = userId,
+                chatKey = parsed.chatKey,
+                stableId = parsed.stableId,
+                label = parsed.label,
+                type = parsed.type,
+                now = now,
+            )
+        }
 
         // New chats are OFF by default; ambiguous same-name chats are skipped.
-        if (!chat.enabled || chat.ambiguous) return
+        if (!chat.enabled || chat.ambiguous) return@withLock imported
 
         val personalNoticeRepository = PersonalNoticeRepository(database.personalNoticeDao())
         val reminderRepository = ReminderRepository(
@@ -202,15 +248,15 @@ object WhatsAppImportEngine {
 
             // Re-check opt-ins immediately before processing each message so
             // turning a chat or the master switch OFF stops future imports.
-            if (!whatsAppRepository.isAutoImportEnabled(userId)) return
-            if (!whatsAppRepository.isChatEnabled(userId, chat.chatKey)) return
+            if (!whatsAppRepository.isAutoImportEnabled(userId)) return@withLock imported
+            if (!whatsAppRepository.isChatEnabled(userId, chat.chatKey)) return@withLock imported
 
             val messageKey = WhatsAppRules.messageKey(
                 chatKey = chat.chatKey,
                 timestamp = message.timestamp,
                 text = text,
             )
-            if (!whatsAppRepository.markMessageSeenIfNew(userId, messageKey, now)) continue
+            if (database.whatsAppDao().hasSeen(userId, messageKey)) continue
             if (!WhatsAppRules.isNoticeLike(text)) continue
 
             val draft = NoticePdfParser.parsePersonal(
@@ -240,13 +286,22 @@ object WhatsAppImportEngine {
                 updatedAt = now,
             )
 
-            // Final guard right before saving (user may toggle while parsing).
-            if (!whatsAppRepository.isAutoImportEnabled(userId)) return
-            if (!whatsAppRepository.isChatEnabled(userId, chat.chatKey)) return
-
-            personalNoticeRepository.save(notice)
-            reminderRepository.scheduleNoticeReminders(notice)
+            // A replay and a live post can race. Commit the dedup key and notice together.
+            val saved = database.withTransaction {
+                if (session.userId != userId || !isWhatsAppNotificationAccessGranted(context) ||
+                    !whatsAppRepository.isAutoImportEnabled(userId) ||
+                    !whatsAppRepository.isChatEnabled(userId, chat.chatKey) ||
+                    !whatsAppRepository.markMessageSeenIfNew(userId, messageKey, now)
+                ) return@withTransaction false
+                personalNoticeRepository.save(notice)
+                true
+            }
+            if (saved) {
+                imported++
+                reminderRepository.scheduleNoticeReminders(notice)
+            }
         }
+        imported
     }
 
     private const val MIN_VALID_MESSAGE_TIME = 946_684_800_000L // 2000-01-01T00:00:00Z

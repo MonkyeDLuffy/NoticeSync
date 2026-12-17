@@ -36,6 +36,9 @@ class AuthViewModel(
     private val _result = MutableLiveData<AuthResult?>()
     val result: LiveData<AuthResult?> = _result
 
+    private val _busy = MutableLiveData(false)
+    val busy: LiveData<Boolean> = _busy
+
     private val _error = MutableLiveData<String?>()
     val error: LiveData<String?> = _error
 
@@ -52,9 +55,12 @@ class AuthViewModel(
 
     fun signup(email: String, password: String) {
         _error.value = null
+        if (_busy.value == true) return
+        _busy.value = true
         _result.value = null
         viewModelScope.launch {
             val outcome = authRepository.signup(email, password)
+            _busy.value = false
             _result.value = outcome
             when (outcome) {
                 is AuthResult.Authenticated -> {
@@ -80,9 +86,12 @@ class AuthViewModel(
 
     fun login(email: String, password: String) {
         _error.value = null
+        if (_busy.value == true) return
+        _busy.value = true
         _result.value = null
         viewModelScope.launch {
             val outcome = authRepository.login(email, password)
+            _busy.value = false
             _result.value = outcome
             when (outcome) {
                 is AuthResult.Authenticated -> {
