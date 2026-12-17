@@ -439,6 +439,7 @@ The app uses Supabase **only for Auth**. No custom Supabase Postgres tables, Pos
 - Initialized a local git repo in `/Users/earth/Documents/Noticesync` (workspace previously had none).
 - Committed 102 source files (android/, api/, AGENTS.md, progress.md, supabase-setup.sql, .gitignore). Machine-specific/ignored items excluded: `.idea/`, `.DS_Store`, `android/local.properties`, `api/node_modules/`, build outputs/APK.
 - Added remote `origin` = `https://github.com/MonkyeDLuffy/NoticeSync.git`, branched to `main`, and pushed `main` to origin (`git push -u origin main`) → **success**; `main` now tracks `origin/main`.
+- Pushed a second commit (`2de3022`, "UI and WhatsApp changes", 23 files) adding Glass/MotionControls/WaterLens UI components, notice_mark.png, adaptive notice_icon.xml, and updates across AuthViewModel/MainActivity/PersonalInboxViewModel/WhatsApp files and multiple screens, plus progress.md.
 - Remote repo: https://github.com/MonkyeDLuffy/NoticeSync.git
 
 ## 2026-12-17 · Compose redesign and CMF checks
