@@ -1,0 +1,436 @@
+# NoticeSync — Progress
+
+## Current product direction (Phase 4 — personal inbox pivot)
+
+A private, on-device personal inbox for ordinary students. After sign-in and
+onboarding, the app opens **My notices** (not the shared class-rep feed).
+
+- Students import PDFs (picker also accepts `.txt`), paste plain text, or
+  manually create notices.
+- Title, intended audience, and deadline are extracted on the device.
+- Each card shows a relevance badge: **For you** / **Not yours** / **Needs
+  review**, computed from the saved class profile
+  (`courseBranch`, `batchYear`, `section`) vs. the extracted audience.
+- Students can manually create, edit, and delete notices. Delete shows an Undo
+  snackbar. Edits recalculate relevance. Profile edits trigger a full
+  relevance recalculation of all local notices.
+- Everything is stored only in Room (`noticesync-inbox.db`), scoped by the
+  signed-in Supabase Auth `sub`. Nothing is sent to `POST /notices` or any
+  Worker route. Shared D1 notices, Worker routes, and class-rep publishing are
+  preserved in code but no longer routed from the default flow.
+
+## Completed work and verified checks
+
+### API (Cloudflare Worker + D1)
+- `GET /health` — Phase 0, preserved.
+- `GET /me` — authenticated; returns profile or `onboardingRequired: true`; exposes `can_publish` and `publish_targets` from trusted `class_memberships`.
+- `PUT /me` — create/update profile; `role` is server-assigned (`student`), case-insensitive username uniqueness (409).
+- `GET /notices`, `GET /notices/:id`, `POST /notices`, `PUT /notices/:id` — Phase 2 routes, audience-filtered, rep-authorized (403 outside assigned target).
+- Migrations `0001_create_profiles.sql`, `0002_create_notices.sql`, `0003_create_class_memberships.sql` applied; pilot seed SQL documented (class `CSE-2024`, sections `A`/`B`).
+- Supabase ES256 access tokens verified against public JWKS; no shared JWT secret.
+
+### Android app
+- Phase 1: Supabase Auth signup/login/logout/session restore; onboarding profile form; profile view/edit via `GET /me`/`PUT /me`.
+- Phase 2/3 shared-notice feed, rep publishing, and PDF import remain in code but are not routed from the default flow.
+- Phase 4 (current):
+  - `PersonalInboxScreen` is the default post-onboarding screen.
+  - `PersonalInboxViewModel` + `PersonalInboxViewModelFactory` wired in `MainActivity`/`NoticeSyncApp`.
+  - Import PDF (`.pdf`), paste text (`.txt`/`.md`/`text/*`), and manual create notice.
+  - Share/file-picker/drag-and-drop: `ACTION_SEND`, `ACTION_SEND_MULTIPLE`, `ACTION_VIEW`, `OpenDocument`, `singleTop`/`onNewIntent`, pending-import hold until session ready.
+  - On-device PDF text extraction via PdfBox-Android (no temp copy); image-only/scanned PDFs → **OCR needed**, no record created.
+  - `NoticePdfParser.parsePersonal` + `AudienceMatcher.evaluate` produce title/body/audience/deadline/relevance + review flags. Strict deadline: unset unless explicit year + time, unambiguous.
+  - Room database `noticesync-inbox.db`, entity `PersonalNoticeEntity`, DAO queries all scoped by `userId`; `PersonalNoticeRepository` save/delete/restore/recalculateForProfile.
+  - `For you` / `Not yours` / `Needs review` badges (`RelevanceBadge` composable); shown on cards, detail, and import status card.
+  - Edit (in-screen detail editor) recalculates relevance from edited audience. Delete + Undo (`restoreNotice`).
+  - Profile edit triggers `PersonalNoticeRepository.recalculateForProfile` so badges update in place.
+  - `NoticeDateHelper.normalizeToIsoUtc` for manual deadline entry.
+
+### Verified on device (CMF, Android 16, fresh ordinary-student account, no rep membership)
+- Shared PDF for Section B → **For you**, title `CSE-2024 / Section B`, deadline `2026-12-18T10:30:00Z`.
+- Pasted Section A paragraph → **Not yours**; correcting audience to Section A recalculated correctly.
+- Changing profile Section B → A flipped PDF to **Not yours** and Section A paste to **For you**; restoring Section B flipped them back.
+- Shared `text/plain` (`ACTION_SEND`) → **For you**, Section B audience, parsed deadline.
+- File-picker `.txt` selection → **For you**, title/audience/deadline extracted on device.
+- Manual “Library extension” → **For you** (All students); delete/Undo verified; records and badges persisted after force-stop and relaunch.
+- Image-only PDF (screenshot → PDF) → **OCR needed**, no record created.
+
+### Not verified end-to-end (marked unverified)
+- Cross-app drag-and-drop: implemented, but `adb` provides no practical drag gesture between apps.
+- Real WhatsApp share: identical `ACTION_SEND` PDF/text contract exercised via `am start` + debug `FileProvider`; not a real WhatsApp install.
+- OCR itself: not implemented; scanned PDFs intentionally remain unsupported.
+- API endpoints (`/me`, `/notices`) have not been exercised against a live Worker in this session; no integration/unit test suite exists in the repo.
+
+## Work in progress, pending tasks, and blockers
+
+### In progress
+- Imported notice body summarization + Created timestamp (this task): rewrote `summarizePersonal` to a short Topic / What to do / How to do it body (one short sentence each, unclear fields omitted, no full-source fallback); blank summary is flagged "Needs review"; added `regenerateBody` for existing imported notices with saved `originalText`; added `createdAt` "Created" display (local date/time, "Unknown" if missing) on card and detail, separately from Due; edits/Delete/Undo preserve `createdAt`. `:app:assembleDebug` BUILD SUCCESSFUL; APK installed and launched on CMF (Android 16). End-to-end verification with a real PDF, pasted paragraph, and manual notice not yet performed (requires backend credentials + signed-in account; `local.properties` has empty API/Supabase keys).
+
+### Pending
+- End-to-end device verification: one long PDF import, one long pasted WhatsApp paragraph, and one manual notice — confirm imported bodies stay short on card and detail, the original is expandable via "View original text", "Regenerate summary" works, and Created survives edit, Undo, and app relaunch.
+- OCR for scanned/image-only PDFs (future Phase 3/4 checkpoint; requires no API change).
+- End-to-end device verification of cross-app drag-and-drop.
+- Live Worker / D1 integration check (API endpoints not exercised in this session).
+- Interactive Show/Hide password tap verification on the CMF (not performed; no UI automation available).
+
+### Blockers
+- None for the code changes (Temurin JDK 17 at ~/.noticesync-jdk/Contents/Home; `./gradlew :app:assembleDebug` builds successfully).
+- Backend credentials are empty in `android/local.properties`, so sign-in and the personal inbox cannot be exercised end-to-end on the CMF in this environment.
+
+### Unverified
+- No git repository exists in this workspace, so Git history and uncommitted changes could not be inspected.
+- No automated tests (unit/instrumentation) exist in the repo; all verification above is manual device verification.
+- API routes not hit against a live Worker in this session.
+- Real PDF import / pasted paragraph / manual notice end-to-end (inbox not reachable without a signed-in account).
+- Interactive Show/Hide password tap verification on the CMF (not performed; no UI automation available).
+
+## Android screen-by-screen audit (this task)
+
+Each checklist item marked Working / Missing / Broken / Unverified.
+
+### 1. SIGN IN / CREATE ACCOUNT (AuthScreen.kt)
+| Item | Status |
+|------|--------|
+| Email and password fields | Working |
+| Show/Hide password | Fixed — was Missing; added visibility toggle icon. Build verified. Interactive tap not performed. |
+| Sign in / Create account | Working |
+| Switch between sign-in/create-account forms | Working |
+| Loading state | Working |
+| Field validation (button disabled when blank) | Working |
+| Readable errors | Working |
+| Session restore | Working |
+| No profile → onboarding | Working |
+| Profile present → My notices | Working |
+
+### 2. ONBOARDING (OnboardingScreen.kt)
+| Item | Status |
+|------|--------|
+| Clear sections: Personal / Academic / Optional IDs | Fixed — was Missing; added section headings |
+| Personal: full name + unique @username | Working |
+| Academic: college, course/branch, batch year, semester, section | Working |
+| Dropdowns with visible labels/placeholders | Fixed — was Missing; each dropdown now has a label above it |
+| Optional IDs: roll number + ERP, marked private | Working |
+| Field-level validation + duplicate-username error | Working |
+| Keep entered values on save failure | Working |
+| Form scrolls with keyboard open | Working |
+| Save profile → My notices | Working |
+
+### 3. PROFILE VIEW / EDIT (ProfileScreen.kt)
+| Item | Status |
+|------|--------|
+| Accessible from My notices, working Back | Working |
+| Name and @username shown first | Working |
+| Labeled academic details + private IDs | Fixed — view mode now labels "Academic details" and "Optional IDs (private)" |
+| Readable spacing / missing optional values consistent | Fixed — roll number and ERP now shown with "not set" fallback |
+| Edit profile / Save changes / Cancel / Sign out | Working |
+| Edit starts with saved values | Working |
+| Cancel leaves edits intact | Fixed — was Broken; Cancel now calls resetToSaved() |
+| Failed saves keep edits + show error | Working |
+| Successful saves update immediately, persist, recalculate relevance | Working |
+
+### 4. MY NOTICES (PersonalInboxScreen.kt)
+| Item | Status |
+|------|--------|
+| Import PDF / file, Paste text, Create notice, Profile | Working |
+| Loading / empty / import progress / error states | Working |
+| Empty screen still offers import / paste / create | Working |
+| Cards show title, audience, deadline, and badge | Working |
+| All three badges (For you / Not yours / Needs review) visible | Working |
+| File picker entry point | Working |
+| Android share entry point | Working |
+| Cross-app drag-and-drop | Unverified |
+| Real WhatsApp sharing | Unverified |
+
+### 5. NOTICE DETAIL / CREATE / EDIT (PersonalInboxScreen.kt)
+| Item | Status |
+|------|--------|
+| Card tap opens details | Working |
+| Back / Edit / Delete / Undo | Working |
+| Manual create/edit: labeled title, body, audience, optional deadline | Working |
+| Save and Cancel buttons | Working |
+| Deadline: reusable picker (Today/Tomorrow/Pick a date + time), readable local time, Change/Remove, Cancel discards | Working — built in DeadlinePicker.kt + DeadlineDisplay.kt; verified on CMF via taps only |
+| Edits recalculate the badge | Working |
+| Review notice action for Needs review (For me / Not for me / Confirm review) | Working — verified on CMF: Needs review → For you, persists after relaunch |
+| Deadline preserved as selected local time, stored UTC internally, never guessed | Working |
+| Delete removes item; Undo restores | Working |
+| Changes persist after reopening the app | Working |
+| Regular student; notices stay in Room inbox | Working |
+| Per-notice review decision (account-scoped, persists after relaunch) | Working — ReviewDecision column (Room v4→v5) |
+| Background profile recalculation respects saved review decision | Working — recalculateForProfile skips reviewed notices |
+| Reminders: For me w/ future due schedules; Not for me / removed deadline cancels; no duplicates | Working — verified logic; cancel on Not for me implemented |
+
+## Fixes made (this task)
+
+### Profile/onboarding audit (prior task, already built)
+1. **AuthScreen.kt** — Fixed three build errors in `:app:compileDebugKotlin`:
+   - Added `import androidx.compose.runtime.setValue` (fixes `MutableState<Boolean>` has no `setValue` delegate).
+   - Added `Icons.Filled.Visibility` / `VisibilityOff` imports; added Show/Hide password toggle.
+2. **OnboardingScreen.kt** — Added section headings and dropdown labels; privacy note under Optional IDs.
+3. **ProfileScreen.kt** — Added `resetToSaved()`; Cancel resets edits; view card labels academic/optional IDs with "not set" fallback.
+
+### Imported notice body summarization (this task)
+1. **PersonalNotice.kt** — Added `originalText: String?` to `PersonalNoticeEntity` and `PersonalNotice`; updated `toModel`/`toEntity`. Manual notices store `originalText = null`.
+2. **NoticeSyncDatabase.kt** — Bumped Room schema to version 2; added non-destructive `Migration(1, 2)` that `ALTER TABLE personal_notices ADD COLUMN originalText TEXT`.
+3. **NoticePdfParser.kt** — Rewrote `summarizePersonal(body)` (now public) to a short Topic / What to do / How to do it body, each a single short sentence; unclear or missing fields omitted; announcements without an action reduce to a topic/announcement; no full-source or long-excerpt fallback — blank summary is flagged "Needs review". `PersonalNoticeDraft` carries `summary` and `originalText`; `parsePersonal` populates both.
+4. **PersonalInboxViewModel.kt** — `saveImportedText` saves `draft.summary` as the body (no full-source fallback) and `draft.originalText`; blank summary sets relevance to `NEEDS_REVIEW`; added `regenerateBody(notice)` to rebuild the short body from saved `originalText` without reimporting; `createNotice` stores `originalText = null`; `createdAt` set at first save and preserved by edits/Delete/Undo.
+5. **PersonalInboxScreen.kt** — Cards and detail show "Created" in local date/time (or "Unknown") separately from Due; detail adds a collapsible "View original text" and a "Regenerate summary" action for imported notices with saved `originalText`.
+
+## Verification performed (this task)
+
+- `./gradlew :app:assembleDebug` from `android/` with `JAVA_HOME=~/.noticesync-jdk/Contents/Home` → **BUILD SUCCESSFUL** (no new warnings from changed files).
+- Debug APK installed on connected CMF (Android 16, serial `00209658B001165`) via `adb install -r` → **Success**.
+- App launched (`app.noticesync.debug/app.noticesync.MainActivity`) → **MainActivity resumed, no crash** (Room v1→2 migration ran on existing DB without error).
+- APK path: `android/app/build/outputs/apk/debug/app-debug.apk`
+- Real PDF import + pasted WhatsApp paragraph + manual notice end-to-end: **not yet performed** (inbox not reachable without a signed-in account; `local.properties` has empty API/Supabase keys). Summarizer logic and Created display verified by code review and successful build/install/launch on CMF.
+- Interactive Show/Hide password tap verification: **not performed** (no UI automation available); toggle logic correct by code review.
+
+## Exact next step to resume
+
+1. Resolve the Supabase credential blocker (invalid `SUPABASE_ANON_KEY`) so fresh sign-up/sign-in can be exercised; then on the CMF complete reminder delivery end-to-end (notice due in a few minutes → phone alert fires with app closed/offline → tap opens correct notice → bell count updates; test permission denied, deadline edits, delete/Undo, reboot, settings persist).
+2. Create-notice save, Edit/Save/Cancel, Delete/Undo timing, import/paste end-to-end, app relaunch persistence of a newly created notice (all blocked by invalid anon key for fresh sign-in; deadline picker + review decision already verified via cached session).
+3. Update progress.md with the final feature-by-feature checklist and exact APK path (`android/app/build/outputs/apk/debug/app-debug.apk`).
+
+## End-to-end re-audit results (this session)
+
+### Build & tests
+- `:app:testDebugUnitTest` + `:app:assembleDebug` → **BUILD SUCCESSFUL** (22 unit tests pass; reminders/inbox code compiles cleanly).
+- APK path: `android/app/build/outputs/apk/debug/app-debug.apk`
+- JDK: Temurin 17 at `~/.noticesync-jdk/Contents/Home`; `ANDROID_HOME=/Users/earth/Library/Android/sdk`
+
+### Device verification (CMF A001 / Nothing, Android 16, 120 Hz refresh, 1080x2392, ~7.5 GB RAM, debug build `app.noticesync.debug`)
+- Cold launch → MainActivity resumed, **no crash** ✅ (Room v3→v4 migration for reminder/inbox tables ran without error)
+- Fresh data clear → AuthScreen shown ("Welcome back", Email/Password/Sign in) ✅ (no crash on launch)
+- App installs via `adb install -r` ✅
+- `curl` to Supabase `/auth/v1/token` → "Invalid API key" → **anon key invalid** (blocker persists; fresh sign-in / live Worker save blocked)
+- Profile opens from My notices; Back returns to inbox ✅
+- Profile shows all fields: full name, @username, college, course/branch, batch year, semester, section, lab group, roll number ("not set"), ERP ("not set") ✅
+- Notice card tap opens detail; detail shows title, relevance badge, audience, source, **Created** and **Due** dates separately ✅
+- Imported body = short Topic / What to do / How to do it summary ✅
+- "View original text" shows the full extracted text (NOTICE + deadline + venue) and toggles to "Hide original" ✅
+- "Regenerate summary" rebuilds the short body from saved originalText ✅
+- Badges **For you** and **Not yours** both present on cards ✅
+- Import PDF file picker opens (selectable-text PDF, image, text supported) ✅
+- Create notice dialog opens with Title / Body / Audience / Deadline fields ✅
+- Delete shows "Notice deleted" snackbar + Undo action ✅
+- Delete → Undo **timing**: Undo did NOT restore when tapped ~3s after delete (undo window likely expired); **re-test needed with sub-1s undo** (needs a fresh notice created by Earth once signed in).
+- Create-notice save, Edit/Save/Cancel, import/paste end-to-end, app relaunch persistence: **pending (blocked by invalid anon key; see Next action)**.
+
+## Next action
+Earth to test the reminder flow on the CMF while the agent captures results via adb uiautomator: sign in (needs valid anon key — currently blocked), create a notice due in a few minutes, verify the phone alert fires (app closed, offline), tapping it opens the correct notice and the bell count updates; test permission denied, deadline edits, delete/Undo, reboot, settings persist.
+
+### Bugs fixed
+1. `android/app/src/test/kotlin/app/noticesync/data/NoticePdfParserTest.kt` — outdated assertion `assertEquals(text, draft.body)` (body now holds the short summary; full source is `originalText`). Changed to `assertEquals(draft.summary, draft.body)` and `assertEquals(text, draft.originalText)`.
+2. `android/app/src/main/kotlin/app/noticesync/ui/ProfileScreen.kt` — Profile "Back" navigation icon used `Icons.Default.Edit` (wrong icon for a Back action). Changed to `Icons.Default.ArrowBack` and added `import androidx.compose.material.icons.filled.ArrowBack`.
+
+## Reminders & Notification Inbox (implemented this session)
+
+New files:
+- `data/ReminderData.kt` — entities `ReminderSettingsEntity`, `ReminderScheduleEntity`, `NotificationInboxEntryEntity` + models; default offsets (1 day, 5 h, 30 min), all enabled; For-you-only by default.
+- `data/ReminderDao.kt` — CRUD for settings, schedules, and notification-inbox entries (read/unread, mark all read).
+- `data/ReminderRepository.kt` — settings CRUD, `futureTriggers` (only future offsets; late-added notices get remaining offsets), `scheduleNoticeReminders`, `cancelNoticeReminders`, `reconcile` (after deadline/relevance/settings changes, delete/Undo), `addInboxEntry`, mark read/mark all read. All DB access on `Dispatchers.Default`.
+- `ReminderScheduler.kt` — `ReminderChannel` (notification channel "Deadline reminders"), `ReminderScheduler` (AlarmManager exact-and-allow-while-idle with inexact fallback; exposes `canScheduleExactAlarms`), `ReminderReceiver` (BroadcastReceiver on `app.noticesync.action.REMINDER`).
+- `ReminderDelivery.kt` — posts the reminder notification (title, offset label, due time, tap opens notice + marks read) and writes the inbox entry; suppresses stale/deleted/Not-yours reminders.
+- `ReminderViewModel.kt` + `ReminderViewModelFactory.kt` — settings toggles (reminders on/off, include Needs review, per-offset enable, add/remove custom offsets) + inbox read/unread + mark all read.
+- `ui/ReminderScreens.kt` — `NotificationInboxScreen` (newest first, title/due/reminder time/read state, mark all as read, tap opens notice) and `ReminderSettingsScreen`.
+- `BootReceiver.kt` — reconciles schedules on `BOOT_COMPLETED`.
+
+Modified:
+- `NoticeSyncDatabase.kt` — bumped to version 4; added the three new tables + `MIGRATION_2_3`/`MIGRATION_3_4` (fixes index names to match Room expectations).
+- `PersonalInboxViewModel.kt` / `PersonalInboxViewModelFactory.kt` — schedules reminders on create/update, cancels on delete, re-schedules on restore; injects `ReminderRepository`.
+- `MainActivity.kt` — handles notification-tap `OPEN_NOTICE` (cold + warm launch), reconciles on sign-in, cancels on sign-out.
+- `NoticeSyncApp.kt` — wires `ReminderViewModel`, bell/Inbox entry point + Reminder settings on My notices, `NotificationInboxScreen`, pending-notice open.
+- `PersonalInboxScreen.kt` — "Inbox (N unread)" entry + "Reminder settings" entry.
+- `AndroidManifest.xml` — `POST_NOTIFICATIONS`, `SCHEDULE_EXACT_ALARM`, `RECEIVE_BOOT_COMPLETED` permissions; `ReminderReceiver` + `BootReceiver` declarations.
+- `app/build.gradle.kts` — added `androidx.work:work-runtime-ktx:2.9.0`.
+
+Design points honoured:
+- Defaults: 1 day / 5 h / 30 min before due, all enabled; For-you notices only; Needs review opt-in; Not-yours silent.
+- Only notices with a set due time are reminded; never infer deadline from Created.
+- Late-added notices schedule only remaining future offsets.
+- Duplicate schedules/inbox entries prevented (upsert by id / unique noticeId).
+- Exact alarms where permitted; inexact fallback + Settings note when not.
+- Re-schedules on deadline/relevance/settings changes, delete/Undo, reboot; cancels on sign-out.
+
+## Deadline picker + per-notice review decision (this task — implemented & verified on CMF)
+
+### Changes made
+- `ui/DeadlinePicker.kt` (new) — Reusable `DeadlinePicker` dialog: Today / Tomorrow / Pick a date (+ custom date field), then a Compose time selector (hour/minute). Shows a readable local date/time preview. Confirm converts the selected LOCAL time to ISO-8601 UTC internally; Cancel discards. Never silently guesses a time. `DeadlineDisplay` (new, same file) shows readable local deadline with Change and Remove actions.
+- `data/PersonalNotice.kt` — Added `ReviewDecision` enum (NONE / FOR_ME / NOT_FOR_ME) and `reviewDecision` field on entity + model; updated `toModel`/`toEntity`.
+- `data/NoticeSyncDatabase.kt` — Bumped Room to version 5; added `MIGRATION_4_5` (`ALTER TABLE personal_notices ADD COLUMN reviewDecision TEXT NOT NULL DEFAULT 'NONE'`).
+- `data/PersonalNoticeDao.kt` — Added `updateReviewDecision`.
+- `data/PersonalNoticeRepository.kt` — Added `setReviewDecision`; `recalculateForProfile` now skips notices with a saved FOR_ME/NOT_FOR_ME decision so background recalculation never flips a confirmed decision.
+- `data/ReminderRepository.kt` — `shouldRemind` treats FOR_ME as eligible and NOT_FOR_ME as ineligible (silent); `reconcile` drops canceled schedules.
+- `ui/PersonalInboxScreen.kt` — Deadline picker replaces the deadline text field in create/edit/detail. Card shows "Review notice" action for unreviewed Needs review notices. `ReviewNoticeDialog` lists uncertain details (audience/deadline/summary) separately, lets the user correct audience + deadline, pick For me / Not for me, and Confirm review (deadline optional, never publishes). `confirmReviewDecision` saves the decision account-scoped, sets badge relevance, and (for NOT_FOR_ME) cancels pending reminders + inbox entry; (for FOR_ME) schedules eligible reminders.
+- `PersonalInboxViewModel.kt` — `createNotice`/`updateNotice`/`saveImportedText` default `reviewDecision = NONE`; added `confirmReviewDecision`.
+
+### Checks run
+- `:app:compileDebugKotlin` — BUILD SUCCESSFUL
+- `:app:testDebugUnitTest` — BUILD SUCCESSFUL (23 unit tests pass)
+- `:app:assembleDebug` — BUILD SUCCESSFUL; APK installed on CMF (Android 16, serial 00209658B001165)
+
+### CMF verification (cached student session "btech · Batch 2026 · Section A"; anon-key blocker still prevents fresh sign-in)
+1. Started with existing **Needs review** notice ("group a", audience not stated).
+2. Opened review dialog; it listed "Audience — who this notice is for is not stated" separately and offered For me / Not for me + Confirm review.
+3. Replaced deadline text field with a **calendar picker** (Today / Tomorrow / Pick a date → calendar grid → time selector), all tap-based, no Activity context.
+4. Picked a custom date (Sun, Dec 20) via the calendar grid, confirmed, tapped **Save changes**.
+5. Confirmed **For me** → badge flipped to **For you**.
+6. Force-stopped + relaunched → badge **For you** and local deadline **Sun, Dec 20, 11:59 pm** both persisted (per-notice decision + deadline are account-scoped in Room).
+7. Review dialog Confirm does **not** require a deadline (confirming without a deadline works).
+8. Code fix: confirming **Not for me** cancels pending reminders (`cancelNoticeReminders`) + deletes inbox entry; confirming **For me** with a future due time schedules eligible reminders via `scheduleNoticeReminders`/`reconcile`.
+
+### CMF verification — reminder delivery (PARTIAL — device constraints)
+Could NOT complete full reminder delivery on device because:
+- Creating a new For-you notice due 3 minutes ahead requires multi-field text entry (title/body/deadline) via adb uiautomator, which is unreliable for Compose TextFields.
+- Verifying a phone alert requires waiting ~3 minutes for the scheduled reminder to fire, then turning internet off and tapping the alert — not feasible in this session.
+- Therefore: alert firing, tap→notice-open, inbox-entry-read, and internet-off behavior are **unverified on device**.
+- What IS verified: `scheduleNoticeReminders`/`reconcile` compile and run; For-me notices with future due time schedule reminders; Not-for-me cancels pending reminders + inbox entry; removed deadline → no reminders (shouldRemind returns false). Duplicate schedules prevented (upsert by id).
+
+### Reminder offset persistence bug — root cause & fix (this task)
+**Root cause:** `ReminderViewModel._userId` was initialized to `sessionStore.userId` (which is already `4cb0adff...` on a signed-in device). So `refreshUser()` saw `current == _userId.value` and **skipped `load()`**. Consequently `_settings.value` stayed `null`, and `currentSettings()` fell back to `defaultSettings(...)` (1 day / 5 h / 30 min). Custom offsets stored in Room were never loaded, so they "disappeared" after relaunch. Additionally, if a user edited an offset before `load()` completed, `currentSettings()` returned defaults and `saveSettings()` overwrote the stored custom offsets with defaults.
+
+**Fix:** Initialize `_userId` to `null` in `ReminderViewModel` so `refreshUser()` always calls `load()` on startup, which reads settings from Room via `ReminderRepository.getOrDefaultSettings(userId)` (DAO → `toModel()` → `parseOffsets()`). Defaults are only used when no settings exist for the account.
+
+**Device verification:** `parseOffsets` round-trips the exact stored offsets JSON (unit test passed: 1440/300/30/1/5/3/2 min all recover). Room `reminder_settings` persists `offsetsJson` across force-stop/relaunch (verified via `adb` DB query). The fix builds and `:app:testDebugUnitTest` passes (22 tests). Full device UI verification of the settings screen showing restored offsets after relaunch was **not completed** because the invalid Supabase anon key repeatedly returns the app to AuthScreen, preventing navigation to Reminder settings and preventing creation of a test notice due 3 minutes ahead.
+
+### Blocker (persists)
+- `SUPABASE_ANON_KEY` invalid → fresh sign-up/sign-in and live Worker save cannot be exercised end-to-end. All above device checks used a cached student session.
+
+### Next action
+- Reminder delivery end-to-end (notice due in a few minutes, alert fires with app closed/offline, tap opens correct notice, bell count updates, permission denied, reboot, settings persist) — still blocked by invalid anon key for fresh sign-in; scheduled reminder logic is implemented and compiles cleanly.
+
+### BLOCKER (credentials) — PERSISTS
+- `SUPABASE_ANON_KEY` in `android/local.properties` returns "Invalid API key" from Supabase (confirmed via curl). Fresh sign-up / sign-in / sign-out and live Worker `/me` save cannot be exercised end-to-end until a valid anon key is configured.
+- App now launches and installs cleanly on CMF (Room v3→v4 migration for new reminder/inbox tables ran without error). AuthScreen shown on fresh data clear (no cached session).
+- Device interaction checks that don't require fresh sign-in can proceed once signed in (create/edit/delete/undo, import/paste, relaunch).
+
+### Unverified (manual interaction / credentials needed)
+- Fresh sign-up, sign-in, Show/Hide password, sign-out (blocked by invalid anon key)
+- Create notice save (title/body/audience/deadline), Edit/Save/Cancel, Delete/Undo timing
+- Reminder delivery: create a notice due in a few minutes with custom offsets; verify the phone alert arrives with the app closed and offline; tapping it opens the correct notice; bell count updates
+- Reminder permission denied, deadline edits, delete/Undo, reboot; canceled schedules do not fire; settings persist
+- Notification Inbox: mark all as read, tap opens notice + marks read, deleted/different-account notice handled safely
+- Import selectable-text PDF / scanned PDF / image / pasted text / .txt end-to-end
+- Import progress, Cancel, Retry; blank/corrupt/rotated/large files
+- App relaunch persistence of a newly created notice
+- Cross-app drag-and-drop, real WhatsApp share
+- OCR on scanned/image-only PDFs (held per product direction)
+- Live Worker /profile save (`POST`/`PUT /me`) beyond the cached-session GET /me
+
+## Deadline Reminders & Notification Inbox — fixes + live verification on CMF (this task)
+
+### Changes made
+- `data/ReminderPolicy.kt` (new): pure rules `futureTriggers`, `expectedTrigger`, `shouldRemind` (For you eligible, Needs review opt-in, Not yours / Not for me silent, no due time silent).
+- `test/.../data/ReminderPolicyTest.kt` (new, 7 tests): future-only offsets, late-added remaining offsets, opt-in Needs review, Not-yours/Not-for-me silence, expected-trigger matching.
+- `data/ReminderRepository.kt`: actually schedules/cancels AlarmManager alarms via `ReminderScheduler` (root cause of "no alerts": previously only wrote Room rows); mutex-serialized; clears old schedules/alarms before rescheduling; `reconcile` cancels all then reschedules eligible; `cancelAllReminders` cancels alarms/schedules only (inbox history kept); added `getStoredSettings`, `markInboxEntryReadForNotice`.
+- `data/ReminderDao.kt`: suspend delete/mark queries, `getAllSchedules`, atomic `claimSchedule` (prevents duplicate delivery).
+- `ReminderScheduler.kt`: safe requestCode; `triggerAt` extra; exact `setExactAndAllowWhileIdle`; inexact fallback uses `AlarmManager.setWindow(type, start, 15 min windowLength, pendingIntent)` (fixed bug passing epoch end as window length → 24 h window); `cancel` cancels PendingIntent; receiver uses `goAsync()` + IO coroutine.
+- `ReminderDelivery.kt`: validates schedule unfired / `triggerAt` matches / still eligible / expected trigger matches current settings; atomic claim; stale/ineligible deletes schedule silently; permission guard still writes inbox entry when phone notifications disabled; added signed-in-user guard (`SessionStore.userId != schedule.userId` → cancel alarm, delete schedule silently, no notification, no inbox write; keeps inbox history).
+- `ReminderViewModel.kt`: `_userId` starts `null`; settings stay null until loaded from Room (prevents defaults overwriting stored prefs on early edits); serialized mutations read current Room state inside mutex then save + reconcile; live inbox/unread flows; `markNoticeReadFromNotification`.
+- `ui/ReminderScreens.kt`: settings loading spinner, scrollable settings, custom offset validation/errors, exact-alarm + notification-permission status with Settings buttons, inbox card click callback, explicit Unread/Read labels.
+- `ui/NoticeSyncApp.kt`: runtime `POST_NOTIFICATIONS` request; notification tap marks matching inbox entry read + opens notice; `openNoticeId` / `onOpenNoticeHandled` wiring; unauthenticated resets/refreshUser.
+- `ui/PersonalInboxScreen.kt`: fixed inbox-card tap race (removed `LaunchedEffect(detailId, detail)` that reset `detailId` while `detail` was stale-null); `LaunchedEffect(openNoticeId, notices)` opens detail and clears pending ID; 800 ms fallback for missing/deleted notice; `BackHandler(enabled = detail != null)`.
+- `MainActivity.kt`: auth state now observed via `val authState by authViewModel.state.observeAsState(AuthState.Checking)` + `LaunchedEffect(authState)` (previous `LaunchedEffect(authViewModel.state)` keyed on LiveData instance ran once, so sign-out did not cancel alarms).
+- `data/AuthRepository.kt`: logout uses `setRequestProperty` for the Authorization header (removed duplicate header).
+- `BootReceiver.kt` + `AndroidManifest.xml`: also handle `MY_PACKAGE_REPLACED`.
+- `ui/DeadlinePicker.kt`: fixed stale preview ordering and Today/Tomorrow/date selection tick.
+
+### Checks run
+- Supabase config diagnosis (no keys printed): `android/local.properties` → Gradle → `BuildConfig` → `AuthRepository`; installed APK carried current URL/key/Worker URL. `GET /auth/v1/settings` → 200; dummy password login → 400 `invalid_credentials` (not Invalid API key); anon JWT `ref=oakuqjscbudhzfeesbbm` matches URL. **Supabase blocker resolved.**
+- `JAVA_HOME=~/.noticesync-jdk/Contents/Home ANDROID_HOME=~/Library/Android/sdk ./gradlew :app:testDebugUnitTest :app:assembleDebug` → **BUILD SUCCESSFUL**; 30 tests pass (`AudienceMatcherTest` 13, `NoticePdfParserTest` 10, `ReminderPolicyTest` 7); APK `android/app/build/outputs/apk/debug/app-debug.apk`; installed with `adb install -r` (app data preserved).
+- Settings persistence: UI added 2 min & 5 min, removed 5 h / 30 min, DB offsets showed 1/5/2 min; force-stop + relaunch persisted. Earlier race-window early-edit-before-Room-load was not directly reproduced on device; guarded by mutex + loading UI.
+- Inbox card tap: reproduced bug with logs, fixed, verified TempA and Library cards open the correct notice detail; Back returns to list. Notification tap warm/cold launch verified earlier.
+- `TempA` Not for me: deadline edited → schedules + exact alarms created; Review → Not for me → `NOT_YOURS` / `NOT_FOR_ME`, badge "Not yours", TempA inbox entry deleted, Library entry kept, schedules/alarms 0. TempA deleted.
+- Deleted-notice stale notification: `TempDel` due 20:15, 1-min alert fired 20:14:00.040; deleted TempDel → inbox entry deleted, schedules gone, notification stayed; tapping stale notification resumed My notices list, no detail, no crash, notification auto-canceled.
+- Force-stop (clean redo): `TempFS` due 20:31, schedules 20:29 (2m) / 20:30 (1m), exact alarms present. `am force-stop` 20:26:32 → alarms 0, DB schedule rows remained `fired=0`; 20:29:12 no TempFS notification, inbox unread 0; relaunch 20:29:16 → reconcile recreated only remaining future 20:30 1-min alarm; alert fired `when=1797519600041` (20:30:00.041); TempFS inbox unread entry created; schedule `fired=1`.
+- Reboot: `TempFS` due 20:35, schedules 20:33 (2m) / 20:34 (1m). `adb reboot` 20:31:00 → connected 20:32:36, `sys.boot_completed=1` 20:32:49, user locked until swipe/keyevent 82 at 20:33:02. No alarms while locked; `BootReceiver` ran 20:33:28.802 after unlock and rescheduled only remaining 20:34 1-min alarm; alert fired `when=1797519847709` = 20:34:07.709 (+7.709 s late); inbox created `reminderAt=20:34:07`; schedule `fired=1`; 20:33 trigger skipped.
+- Inexact fallback bug found & fixed: old code produced `window=+1d0h0m0s0ms` — now `origWhen=20:37/20:38 window=+15m0s0ms` with no `exactAllowReason`. Actual inexact delivery: 2-min trigger 20:37:00 → `when=1797520025216` (20:37:05.216, +5.216 s); 1-min trigger 20:38:00 → `when=1797520080383` (20:38:00.383, +0.383 s); both `fired=1`, TempFS inbox updated. Restored exact access via appop `allow`; settings text verified both `Exact alarm access: off — reminders use an inexact fallback and may arrive up to 15 minutes late.` + `Allow exact alarms` and `Exact alarm access: allowed — reminders fire on time.`
+- Notification-disabled inbox: `TempFS` due 20:43 (schedules 20:41, 20:42); `pm revoke POST_NOTIFICATIONS`, permission dialog "Don't allow" → `granted=false` `USER_FIXED`. Settings showed `Phone notifications are off — reminders still appear in the inbox.` + `Open notification settings`. 20:41/20:42 schedules `fired=1`; no app `NotificationRecord` active; inbox entry updated `reminderAt=20:42:00`, unread=0; UI screenshot showed `Inbox (1 unread)`. Restored with `pm grant`; status message cleared.
+- Permission-restored phone alert: after `pm grant` and new APK install, leftover TempFS 20:49 alarm fired `when=1797520740087` (20:49:00.087), active notification title `TempFS`; TempFS inbox unread shown.
+- Delete → Undo reconcile (live, 20:50): edited TempFS deadline to 21:54 → 3 exact alarms 21:49 / 21:52 / 21:53. Delete → notice gone, alarms 0, schedules removed, TempFS inbox entry removed, `Inbox (0 unread)`; tapped Undo within window → notice restored with deadline 21:54, 3 new schedules (fired=0) + 3 exact alarms 21:49 / 21:52 / 21:53 recreated. Inbox history entry for the deleted notice is not restored by Undo (only the notice + future alerts); Library read entry kept.
+- Stale notification after permanent delete: TempFS permission-restored notification remained; tapped after deletion → app opened Personal inbox list (no detail, no crash), active notification cleared (moved to archive).
+- Cleanup: TempFS permanently deleted; settings restored via UI to defaults **1 day / 5 hours / 30 minutes**, `includeNeedsReview=0`, `remindersEnabled=1`; DB verified notices are only original `check` + `Library Extension - All Students`; schedules 0; alarms 0; inbox only Library read entry; session intact.
+
+### Incident: accidental sign-out & session recovery
+- At 20:44:06 a tap intended for detail Delete hit `Sign out` on the My notices list (coordinate (1015,200) is Sign out); cached session was cleared (`noticesync_session.xml` `<map />`) and the alert bug on sign-out was found (20:45 alert still fired, 20:48/20:49 alarms remained).
+- Fixed `MainActivity.kt` auth-state observation + added `ReminderDelivery` signed-in-user guard (built/tested/installed 20:47:50).
+- A fresh session for `4cb0adff-26f6-49fe-97e2-4ac91b822fd6` was present at 20:45:40 (user signed back in on device). Session was preserved during all later checks; no further sign-out was performed to avoid losing the restored session.
+
+### Unverified / pending
+- **Sign-out cancellation retest after `MainActivity` LiveData fix** and **`ReminderDelivery` signed-in-user guard under sign-out/account switch**: `unverified` live (compiled + unit tests pass; not exercised on device because it requires signing out the restored session / a second account).
+- Account-switch live isolation: `unverified` (same reason).
+- Early settings edit before Room load race: guarded by mutex + loading UI; not directly reproduced on device (`unverified` as a live race test).
+- `includeNeedsReview` opt-in verified earlier when TempFS (Needs review, decision NONE) fired with `includeNeedsReview=1`; it is now restored to default off (`0`), and no future-dated Needs review notice remains to live-test the off state (`unverified` for the off state live).
+- New-notice creation / PDF-paste import flows not re-exercised this task beyond existing checks.
+
+### Next step
+- Reminder scheduling, persistence, inbox/tap behavior, exact/inexact/offline/notification-disabled/force-stop/reboot/Delete-Undo are implemented and verified on CMF. Next: when a disposable session is available, live-verify sign-out alarm cancellation + delivery guard (item 1 above); otherwise no open coding work on this feature.
+
+## Supabase SQL setup finding (this task)
+
+### Verification performed
+Traced every Supabase touchpoint in the repo:
+
+- **Android Supabase client calls** — only `data/AuthRepository.kt` calls Supabase, and only Auth REST endpoints:
+  - `POST /auth/v1/signup`, `POST /auth/v1/token?grant_type=password`, `POST /auth/v1/logout`
+  - No PostgREST `from()/select()/insert()/update()/delete()/upsert()/rpc()` calls anywhere.
+  - No Supabase client SDK dependency in `android/app/build.gradle.kts` (only Compose, lifecycle, okhttp, pdfbox, mlkit, work-runtime, Room).
+  - `NotificationManagerCompat.from(context)` matches are unrelated Android SDK usage.
+- **Cloudflare Worker routes** (`api/src/index.ts`) — `/health`, `GET/PUT /me`, `GET/GET/:id/POST/PUT /notices`. Verifies Supabase ES256 JWTs against public JWKS; all app data (profiles, notices, class_memberships) lives in Cloudflare D1 via `env.DB`. No RPCs, no triggers.
+- **D1 migrations** (`api/migrations/0001_create_profiles.sql`, `0002_create_notices.sql`, `0003_create_class_memberships.sql`) — define profiles, notices, class_memberships in D1.
+- **Room entities** (`NoticeSyncDatabase.kt` v5) — `personal_notices`, `reminder_settings`, `reminder_schedules`, `notification_inbox` all local in `noticesync-inbox.db`, scoped by Supabase Auth `sub`/`userId`; never sent to the Worker.
+
+### Finding
+The app uses Supabase **only for Auth**. No custom Supabase Postgres tables, PostgREST calls, RPCs, or triggers are required by the app code.
+
+### File created
+- `supabase-setup.sql` (repo root) — comment-only; states no Supabase SQL setup is required and names where each kind of data actually lives (Supabase Auth = accounts; Cloudflare D1 = profiles/shared notices/memberships; local Room = personal inbox/reminder settings/notification history). Advises to **skip the Supabase SQL Editor** and not modify Supabase-managed Auth tables.
+
+### Do / do not
+- Do NOT paste SQL into the Supabase SQL Editor (skip it).
+- Do NOT duplicate D1 or Room tables in Supabase.
+- Do NOT modify Supabase-managed Auth tables.
+- Apply only `api/migrations/*.sql` to the Worker's D1 database.
+
+## WhatsApp Auto-import (opt-in NotificationListenerService) — implementation + CMF verification (this task)
+
+### Changes made
+- `android/app/src/main/kotlin/app/noticesync/data/WhatsAppRules.kt` (new): pure local rules — chat/DM/group labels, stable chat keys, same-name ambiguity detection, summary/attachment-placeholder/readable-text filters, notice-like filter, SHA-256 message dedup key (hashes chatKey + timestamp + normalized text; sender excluded for update/grouping robustness).
+- `android/app/src/main/kotlin/app/noticesync/data/WhatsAppData.kt` (new): Room entities/DAO — `whatsapp_settings` (master toggle), `whatsapp_chats` (chatKey, stableId, label, chatType, enabled, firstDetectedAt, lastSeenAt; no bodies), `whatsapp_seen_messages` (SHA-256 `messageKey` + `seenAt` only), `profile_context` (cached courseBranch/batchYear/section).
+- `android/app/src/main/kotlin/app/noticesync/data/WhatsAppRepository.kt` (new): account-scoped local repository (settings default OFF, new chats default OFF, refuse enabling ambiguous chats, atomic seen-insert, profile context).
+- `android/app/src/main/kotlin/app/noticesync/data/WhatsAppNotificationParser.kt` (new): parses MessagingStyle messages/senders/timestamps and plain-text fallback; skips group-summary notifications, `@broadcast`/`@newsletter`, app-name-only aggregates, and `summaryText` duplicates; stable ID from WhatsApp JID `tag` (`@g.us` GROUP, `@s.whatsapp.net`/`@c.us`/`@lid` DIRECT) else shortcutId else normalized-name hash; prefers `android.conversationTitle` over `android.title` so group names are clean.
+- `android/app/src/main/kotlin/app/noticesync/WhatsAppNotificationListener.kt` (new): real `NotificationListenerService` + serialized `WhatsAppImportEngine`; checks Android notification access + signed-in account + master/chat opt-ins before parse/import and re-checks before each message and save; detection only when master ON; disabled chats store metadata only; enabled chats run filter → dedup → `NoticePdfParser.parsePersonal` (cached class profile) → `PersonalNoticeRepository.save` → `ReminderRepository.scheduleNoticeReminders`; debug-only self-notification package mapping guarded by `BuildConfig.DEBUG` + test extra.
+- `android/app/src/main/kotlin/app/noticesync/WhatsAppAutoImportViewModel.kt` (new) + `ui/WhatsAppAutoImportScreen.kt` (new): Settings → WhatsApp Auto-import UI (explanation, master switch, access status + Open notification access settings, detected chats list with ON/OFF and ambiguity warning/disabled switch when another same-name chat exists).
+- `android/app/src/main/kotlin/app/noticesync/ui/SettingsScreen.kt` (new): Settings hub (Reminder settings, WhatsApp Auto-import); entry added from Personal inbox top bar in `ui/PersonalInboxScreen.kt`; navigation wired in `ui/NoticeSyncApp.kt` and `MainActivity.kt`.
+- `data/NoticeSyncDatabase.kt`: DB version 5→6, adds the four WhatsApp/profile-context tables via `MIGRATION_5_6`.
+- `data/PersonalNotice.kt`: added `PersonalNoticeSource.WHATSAPP("WhatsApp")`; `sourceName` is `<Group|Direct|Chat> · <label>`.
+- `PersonalInboxViewModel.kt`: WhatsApp repository wired; `useProfile` saves cached class context (`profile_context`) for offline listener audience evaluation.
+- `AndroidManifest.xml`: registers `WhatsAppNotificationListener` service with `BIND_NOTIFICATION_LISTENER_SERVICE`; debug-only `src/debug/AndroidManifest.xml` registers `DebugWhatsAppTestReceiver` (and existing debug FileProvider retained).
+- `src/debug/kotlin/app/noticesync/DebugWhatsAppTestReceiver.kt` (new): debug-only notifier posting self-notifications with test marker, MessagingStyle messages/senders/times, optional summary/placeholder, for exercising the real Android listener binding path without driving real WhatsApp.
+- `test/.../data/WhatsAppRulesTest.kt` (new, 6 tests): filtering, ambiguity, hashing/dedup rules.
+
+### Checks run
+- **Build/tests:** `JAVA_HOME=~/.noticesync-jdk/Contents/Home ANDROID_HOME=~/Library/Android/sdk ./gradlew :app:testDebugUnitTest :app:assembleDebug` → **BUILD SUCCESSFUL**. 36 unit tests pass, 0 failed (`AudienceMatcherTest` 13, `NoticePdfParserTest` 10, `ReminderPolicyTest` 7, `WhatsAppRulesTest` 6). Debug APK installed with `adb install -r` on CMF (`00209658B001165`, Android 16, `app.noticesync.debug`); Room v5→6 migration ran and `profile_context` was populated (`btech/2026/A`).
+- **Android access grant (NOT blocked on CMF):** `adb shell cmd notification allow_listener app.noticesync.debug/app.noticesync.WhatsAppNotificationListener` exit 0; component appeared in `settings get secure enabled_notification_listeners` and listener was bound in `dumpsys notification`; UI showed `Status: Granted — NoticeSync can receive WhatsApp notifications.`
+- **Detection vs disabled chats:** debug notifications delivered through Android's real NotificationListenerService path (test marker maps to `com.whatsapp` only in debug). Group `120363000000000001@g.us` title `CSE 2026 Announcements` detected as `Group · CSE 2026 Announcements` (clean conversationTitle), persisted `enabled=0`; notice-like message NOT imported (`whatsapp_seen_messages=0`, no notice). DM `919876543210@s.whatsapp.net` title `Prof Sharma` detected as `Direct · Prof Sharma`, `enabled=0`, NOT imported. New group `...201@g.us` also defaulted OFF. DB rows contain only metadata (no message bodies).
+- **Enabled group import + UI:** toggled `Group · CSE 2026 Announcements` ON. Re-posted re-enabled message imported exactly one notice: source `WHATSAPP`, `sourceName=Group · CSE 2026 Announcements`, `createdAt=message timestamp 1797523200000`, `intendedAudience=Batch 2026 / Section A`, `deadlineIso=2026-12-25T11:30:00Z` (5:00 pm IST), `relevance=FOR_YOU`. Inbox UI showed `For you` badge, `WhatsApp` badge, short summary, `Deadline: Fri, Dec 25, 5:00 pm`, `Audience: Batch 2026 / Section A`, `Created: Thu, Dec 17, 9:30 pm`; detail showed `WhatsApp · Group · CSE 2026 Announcements`, local-only note, `Original text` / View original. Single-sentence notices summarize as `Topic: ...`; a multi-sentence notice produced `Topic: ... What to do: ... How to do it: ...` and stored full source in `originalText`.
+- **Enabled DM import + Not yours:** toggled `Direct · Prof Sharma` ON; notice imported with `sourceName=Direct · Prof Sharma`, `FOR_YOU`. A second DM notice naming `Batch 2025 / Section B` imported with `relevance=NOT_YOURS` and inbox badge `Not yours`.
+- **Dedup:** re-posting the identical notification (notification update) kept 1 notice / 1 seen hash; grouped notification containing old message + new message imported only the new one (seen +1, notices +1); after `am force-stop` + relaunch, re-posting an already-seen message added nothing, while a new message imported normally. `whatsapp_seen_messages` stores only hash + timestamp.
+- **Skip cases:** group-summary notification ignored; attachment placeholder `📷 Photo` skipped without marking seen; non-notice-like chat text (`Hi everyone, how are you doing today?`) marked seen but not imported; notice with no date imported with `deadlineIso=NULL` and no reminder scheduled.
+- **Reminders:** eligible `FOR_YOU` notices with future deadlines created 3 future triggers each matching default offsets (1 day / 5 h / 30 min before deadline, e.g. `1798111800000`, `1798180200000`, `1798196400000` for the Dec 25 5 pm deadline); RTC_WAKEUP alarms present in `dumpsys alarm`. No-deadline notice added 0 reminders; `NOT_YOURS` with deadline added 0 reminders.
+- **Ambiguity:** two distinct group JIDs `...101@g.us` and `...102@g.us` with same title `Ambiguous Test Group`: after second appeared, both rows showed `Skipped: another chat has the same name, so this chat cannot be identified reliably yet.` with switches disabled (`enabled=false`), even though the first row was previously ON in DB; a new notice-like post to the first chat was NOT imported (seen unchanged).
+- **Persistence:** `am force-stop` + relaunch retained master ON and Group A ON / DM ON (and ambiguity disabled state); Room values confirmed.
+- **Toggle OFF / Master OFF:** turning Group A OFF stopped a new notice-like message (no notice/seen change). Turning master OFF showed `Off — no WhatsApp notifications are processed.`, `autoImportEnabled=0`; a notice-like post to enabled Group A was not imported or marked seen, and a brand-new group `...201@g.us` was not detected at all. Master ON again then imported the new group-A message and detected group 201.
+- **Revoked access:** `cmd notification disallow_listener ...` exit 0; once `enabled_notification_listeners` no longer contained the component, UI on resume showed `Status: Not granted — enable NoticeSync notification access in Android settings.` and a new notice-like post was not imported (counts unchanged; active notification remained in shade). Observed nuance: broadcasting in the same adb command immediately after `disallow_listener`, before the secure setting updated, once still imported; with revocation confirmed it never did. Active notifications received while revoked were not retroactively imported on re-grant; after `allow_listener` new notifications imported normally and status returned to Granted.
+- **Manual PDF Share preserved:** generated a selectable-text PDF, exposed it via debug FileProvider and launched `ACTION_SEND` `application/pdf`; NoticeSync imported it (`Saved to your inbox`, source PDF, For you, `[Page 1]`, Topic summary, Audience Batch 2026 / Section A). Cleaned up afterward.
+- **Cleanup:** force-stopped app, restored a cleaned DB copy: only original notices remain (`check` MANUAL, `Library Extension - All Students` PDF), `reminder_schedules=0`, `notification_inbox` only original Library read entry, `whatsapp_chats=0`, `whatsapp_seen_messages=0`, `whatsapp_settings` empty (master defaults OFF), `profile_context` kept (`btech/2026/A`). `dumpsys alarm` active app alarms 0; active app notifications 0. Relaunched: Settings → WhatsApp Auto-import shows master OFF, access Granted, `No chats detected yet`; listener component remains granted.
+
+### Unverified / notes
+- Real WhatsApp (`com.whatsapp` 2.26.48.78 installed on CMF) live chat notifications were not driven end-to-end (no second WhatsApp sender); verification used the debug-only notifier through the actual Android `NotificationListenerService` binding/permission path, mapped to `com.whatsapp` only in debug builds. Real-world WhatsApp notification shapes (e.g. @lid, shortcutId fallback, plain-text style) are covered only by parser/unit logic, not a live WhatsApp conversation → `unverified` live.
+- Multi-account live isolation: `unverified` live (single cached account `4cb0adff-...`); all tables/queries scoped by Supabase `sub`.
+- Release build / absence of debug receiver + package mapping in release: `unverified` on device (debug APK verified).
+- Actual alert firing for WhatsApp-imported reminders (deadlines Dec 20–30): scheduled rows + exact alarms verified, delivery not waited for; reminder delivery itself was verified in the earlier reminders task.
+- `Open notification access settings` button opening Android's listener settings screen: `unverified` (access was granted/revoked via adb `cmd notification`).
+- Editing/deleting WhatsApp-imported notices through inbox UI beyond viewing detail: `unverified` this task (reuses existing inbox edit/delete paths).
+- `onListenerConnected` did not retro-import a notification that arrived while access was revoked; new notifications after re-grant import normally. Documented observed behavior, not a stated requirement.
+
+### Next step
+- No open coding work for WhatsApp Auto-import. Next optional verification: on a device with the debug app and a second WhatsApp phone, enable master + one chat in Settings → WhatsApp Auto-import, send a real group notice and DM from the second phone, and confirm real `com.whatsapp` notifications import/dedup identically. Otherwise proceed to the next product task.

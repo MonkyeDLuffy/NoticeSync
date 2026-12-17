@@ -1,0 +1,34 @@
+-- NoticeSync — Supabase SQL setup
+--
+-- FINDING: No Supabase SQL setup is required.
+--
+-- The NoticeSync Android app uses Supabase ONLY for Auth (accounts). It does
+-- NOT depend on any custom Supabase Postgres tables, PostgREST calls, RPCs,
+-- or database triggers. The app talks to Supabase Auth directly via raw REST
+-- (android/app/src/main/kotlin/app/noticesync/data/AuthRepository.kt):
+--   POST /auth/v1/signup
+--   POST /auth/v1/token?grant_type=password
+--   POST /auth/v1/logout
+-- There is no Supabase client SDK dependency in build.gradle.kts, and no
+-- PostgREST from()/select()/insert()/update()/delete()/upsert()/rpc() calls
+-- anywhere in the Android source.
+--
+-- Where each kind of data actually lives:
+--   - Accounts               -> Supabase Auth (managed auth.users table;
+--                              do NOT create or modify Supabase-managed tables)
+--   - Profiles               -> Cloudflare D1 (api/migrations/0001_create_profiles.sql)
+--   - Shared notices         -> Cloudflare D1 (api/migrations/0002_create_notices.sql)
+--   - Class memberships      -> Cloudflare D1 (api/migrations/0003_create_class_memberships.sql)
+--   - Personal inbox         -> local Room DB noticesync-inbox.db (table personal_notices)
+--   - Reminder settings      -> local Room DB (table reminder_settings)
+--   - Reminder schedules     -> local Room DB (table reminder_schedules)
+--   - Notification inbox     -> local Room DB (table notification_inbox)
+--
+-- The Cloudflare Worker (api/src/index.ts) verifies Supabase ES256 JWTs against
+-- Supabase's public JWKS and maps the JWT sub to D1 rows. It never calls
+-- Supabase PostgREST, RPCs, or triggers.
+--
+-- ACTION: Skip the Supabase SQL Editor. Do not paste any SQL here. Do not
+-- duplicate D1 or Room tables in Supabase, and do not modify Supabase-managed
+-- Auth tables. Only the D1 migrations under api/migrations/ need to be applied
+-- to the Worker's D1 database.

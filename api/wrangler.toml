@@ -1,0 +1,17 @@
+name = "noticesync"
+main = "src/index.ts"
+compatibility_date = "2024-11-22"
+
+# Phase 1: D1 database for user profiles.
+# database_id returned by `wrangler d1 create noticesync`.
+[[d1_databases]]
+binding = "DB"
+database_name = "noticesync"
+database_id = "0cb7eb21-6225-4f3c-804e-18803c305c28"
+
+[vars]
+# Supabase project configuration (non-secret). These are read by the Worker
+# only to build issuer/audience expectations; secrets (JWT secret) must be
+# set via `wrangler secret put` and never committed to Git.
+SUPABASE_URL = "https://oakuqjscbudhzfeesbbm.supabase.co"
+SUPABASE_JWT_ISSUER = "https://oakuqjscbudhzfeesbbm.supabase.co/auth/v1"

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">NoticeSync</string>
+    <string name="checking">Checking…</string>
+    <string name="connected">Connected</string>
+    <string name="couldnt_connect">Could not connect</string>
+    <string name="retry">Retry</string>
+    <string name="no_notices">No notices yet.</string>
+    <string name="loading_notices">Loading notices…</string>
+    <string name="publish_notice">Publish notice</string>
+    <string name="publish">Publish</string>
+    <string name="cancel">Cancel</string>
+    <string name="close">Close</string>
+    <string name="profile">Profile</string>
+    <string name="updated_label">Updated (deadline corrected)</string>
+    <string name="deadline_label">Deadline</string>
+    <string name="audience_label">Audience</string>
+    <string name="not_authorized_publish">You are not authorized to publish notices.</string>
+    <string name="not_authorized_edit">You are not authorized to edit this notice.</string>
+</resources>

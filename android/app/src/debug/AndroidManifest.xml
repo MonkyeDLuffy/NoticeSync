@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!--
+      Debug-only FileProvider used to exercise the real ACTION_SEND content-URI
+      path on a device without needing an external app (e.g. WhatsApp) to be
+      signed in. Not part of the release manifest.
+    -->
+    <application>
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.debugfiles"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/debug_file_paths" />
+        </provider>
+
+        <!--
+          Debug-only test notifier: posts WhatsApp-shaped local notifications
+          that the real NotificationListenerService receives through Android.
+          Not part of the release manifest.
+        -->
+        <receiver
+            android:name=".DebugWhatsAppTestReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="app.noticesync.debug.action.WA_TEST" />
+            </intent-filter>
+        </receiver>
+    </application>
+
+</manifest>

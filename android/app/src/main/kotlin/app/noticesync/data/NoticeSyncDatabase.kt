@@ -1,0 +1,221 @@
+package app.noticesync.data
+
+import android.content.Context
+import androidx.room.Database
+import androidx.room.Room
+import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
+
+@Database(
+    entities = [
+        PersonalNoticeEntity::class,
+        ReminderSettingsEntity::class,
+        ReminderScheduleEntity::class,
+        NotificationInboxEntryEntity::class,
+        WhatsAppSettingsEntity::class,
+        WhatsAppChatEntity::class,
+        WhatsAppSeenMessageEntity::class,
+        ProfileContextEntity::class,
+    ],
+    version = 6,
+    exportSchema = false,
+)
+abstract class NoticeSyncDatabase : RoomDatabase() {
+
+    abstract fun personalNoticeDao(): PersonalNoticeDao
+    abstract fun reminderDao(): ReminderDao
+    abstract fun whatsAppDao(): WhatsAppDao
+
+    companion object {
+        @Volatile
+        private var instance: NoticeSyncDatabase? = null
+
+        /** Adds the non-destructive originalText column (version 1 -> 2). */
+        private val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE personal_notices ADD COLUMN originalText TEXT",
+                )
+            }
+        }
+
+        /** Adds reminder settings, schedules, and notification-inbox tables (version 2 -> 3). */
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS reminder_settings (
+                        userId TEXT NOT NULL,
+                        remindersEnabled INTEGER NOT NULL DEFAULT 1,
+                        includeNeedsReview INTEGER NOT NULL DEFAULT 0,
+                        offsetsJson TEXT NOT NULL DEFAULT '[]',
+                        updatedAt INTEGER NOT NULL,
+                        PRIMARY KEY (userId)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_reminder_settings_userId ON reminder_settings(userId)",
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS reminder_schedules (
+                        id TEXT NOT NULL,
+                        userId TEXT NOT NULL,
+                        noticeId TEXT NOT NULL,
+                        triggerAt INTEGER NOT NULL,
+                        offsetMinutes INTEGER NOT NULL,
+                        fired INTEGER NOT NULL DEFAULT 0,
+                        PRIMARY KEY (id)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_reminder_schedules_userId ON reminder_schedules(userId)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_reminder_schedules_userId_noticeId ON reminder_schedules(userId, noticeId)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_reminder_schedules_triggerAt ON reminder_schedules(triggerAt)",
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS notification_inbox (
+                        id TEXT NOT NULL,
+                        userId TEXT NOT NULL,
+                        noticeId TEXT NOT NULL,
+                        title TEXT NOT NULL,
+                        dueIso TEXT,
+                        reminderAt INTEGER NOT NULL,
+                        read INTEGER NOT NULL DEFAULT 0,
+                        createdAt INTEGER NOT NULL,
+                        PRIMARY KEY (id)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_notification_inbox_userId ON notification_inbox(userId)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_notification_inbox_userId_read ON notification_inbox(userId, read)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_notification_inbox_userId_createdAt ON notification_inbox(userId, createdAt)",
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS index_notification_inbox_noticeId ON notification_inbox(noticeId)",
+                )
+            }
+        }
+
+        /** Fixes index names created by the buggy v3 migration so they match Room's expected names. */
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("DROP INDEX IF EXISTS idx_reminder_settings_userId")
+                db.execSQL("DROP INDEX IF EXISTS idx_reminder_schedules_userId")
+                db.execSQL("DROP INDEX IF EXISTS idx_reminder_schedules_user_notice")
+                db.execSQL("DROP INDEX IF EXISTS idx_reminder_schedules_triggerAt")
+                db.execSQL("DROP INDEX IF EXISTS idx_notification_inbox_userId")
+                db.execSQL("DROP INDEX IF EXISTS idx_notification_inbox_user_read")
+                db.execSQL("DROP INDEX IF EXISTS idx_notification_inbox_user_created")
+                db.execSQL("DROP INDEX IF EXISTS idx_notification_inbox_noticeId")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_reminder_settings_userId ON reminder_settings(userId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_reminder_schedules_userId ON reminder_schedules(userId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_reminder_schedules_userId_noticeId ON reminder_schedules(userId, noticeId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_reminder_schedules_triggerAt ON reminder_schedules(triggerAt)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_notification_inbox_userId ON notification_inbox(userId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_notification_inbox_userId_read ON notification_inbox(userId, read)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_notification_inbox_userId_createdAt ON notification_inbox(userId, createdAt)")
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_notification_inbox_noticeId ON notification_inbox(noticeId)")
+            }
+        }
+
+        fun get(context: Context): NoticeSyncDatabase {
+            return instance ?: synchronized(this) {
+                instance ?: Room.databaseBuilder(
+                    context.applicationContext,
+                    NoticeSyncDatabase::class.java,
+                    "noticesync-inbox.db",
+                )
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                    .build().also { instance = it }
+            }
+        }
+    }
+}
+
+/** Adds reviewDecision column (version 4 -> 5). */
+private val MIGRATION_4_5 = object : Migration(4, 5) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "ALTER TABLE personal_notices ADD COLUMN reviewDecision TEXT NOT NULL DEFAULT 'NONE'",
+        )
+    }
+}
+
+/** Adds WhatsApp Auto-import metadata, dedup hashes, and local class-context cache (version 5 -> 6). */
+private val MIGRATION_5_6 = object : Migration(5, 6) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `whatsapp_settings` (
+                `userId` TEXT NOT NULL,
+                `autoImportEnabled` INTEGER NOT NULL,
+                `updatedAt` INTEGER NOT NULL,
+                PRIMARY KEY(`userId`)
+            )
+            """.trimIndent(),
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `whatsapp_chats` (
+                `userId` TEXT NOT NULL,
+                `chatKey` TEXT NOT NULL,
+                `stableId` TEXT,
+                `label` TEXT NOT NULL,
+                `chatType` TEXT NOT NULL,
+                `enabled` INTEGER NOT NULL,
+                `firstDetectedAt` INTEGER NOT NULL,
+                `lastSeenAt` INTEGER NOT NULL,
+                PRIMARY KEY(`userId`, `chatKey`)
+            )
+            """.trimIndent(),
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_whatsapp_chats_userId` ON `whatsapp_chats` (`userId`)",
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_whatsapp_chats_userId_enabled` ON `whatsapp_chats` (`userId`, `enabled`)",
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `whatsapp_seen_messages` (
+                `userId` TEXT NOT NULL,
+                `messageKey` TEXT NOT NULL,
+                `seenAt` INTEGER NOT NULL,
+                PRIMARY KEY(`userId`, `messageKey`)
+            )
+            """.trimIndent(),
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_whatsapp_seen_messages_userId` ON `whatsapp_seen_messages` (`userId`)",
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_whatsapp_seen_messages_seenAt` ON `whatsapp_seen_messages` (`seenAt`)",
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `profile_context` (
+                `userId` TEXT NOT NULL,
+                `courseBranch` TEXT NOT NULL,
+                `batchYear` INTEGER NOT NULL,
+                `section` TEXT NOT NULL,
+                `updatedAt` INTEGER NOT NULL,
+                PRIMARY KEY(`userId`)
+            )
+            """.trimIndent(),
+        )
+    }
+}

@@ -1,0 +1,270 @@
+package app.noticesync.ui
+
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Scaffold
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.livedata.observeAsState
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
+import androidx.compose.material3.ExperimentalMaterial3Api
+import app.noticesync.AuthState
+import app.noticesync.AuthViewModel
+import app.noticesync.PendingImport
+import app.noticesync.PersonalInboxViewModel
+import app.noticesync.ReminderViewModel
+import app.noticesync.ProfileUiState
+import app.noticesync.ProfileViewModel
+import app.noticesync.WhatsAppAutoImportViewModel
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun NoticeSyncApp(
+    authViewModel: AuthViewModel,
+    profileViewModel: ProfileViewModel,
+    inboxViewModel: PersonalInboxViewModel,
+    reminderViewModel: ReminderViewModel,
+    whatsAppViewModel: WhatsAppAutoImportViewModel,
+    pendingImport: PendingImport?,
+    pendingNoticeId: String?,
+    onPendingImportConsumed: () -> Unit,
+    onPendingNoticeConsumed: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val authState = authViewModel.state.observeAsState(AuthState.Checking).value
+    val showProfileState = remember { mutableStateOf(false) }
+    val showInboxWithoutProfile = remember { mutableStateOf(false) }
+    val showInbox = remember { mutableStateOf(false) }
+    val showSettings = remember { mutableStateOf(false) }
+    val showSettingsMenu = remember { mutableStateOf(false) }
+    val showWhatsAppSettings = remember { mutableStateOf(false) }
+    val openNoticeId = remember { mutableStateOf<String?>(null) }
+
+    val unreadCount by reminderViewModel.unreadCount.collectAsState()
+    val context = LocalContext.current
+
+    val fileLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri: Uri? ->
+        if (uri != null) {
+            inboxViewModel.importContentUri(uri)
+        }
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { /* Granted/denied; Settings reflects status and inbox still works. */ }
+
+    // Open a specific notice when tapped from a reminder notification (cold or warm launch).
+    LaunchedEffect(pendingNoticeId, authState) {
+        val noticeId = pendingNoticeId ?: return@LaunchedEffect
+        if (authState !is AuthState.Authenticated) return@LaunchedEffect
+        // Leave other screens so the target notice's detail opens on My notices.
+        showProfileState.value = false
+        showInbox.value = false
+        showSettings.value = false
+        showSettingsMenu.value = false
+        showWhatsAppSettings.value = false
+        showInboxWithoutProfile.value = true
+        openNoticeId.value = noticeId
+        // Tapping a phone alert marks exactly that notice's inbox entry read.
+        reminderViewModel.markNoticeReadFromNotification(noticeId)
+        onPendingNoticeConsumed()
+    }
+
+    LaunchedEffect(authState) {
+        if (authState is AuthState.Authenticated) {
+            inboxViewModel.refreshUser()
+            reminderViewModel.refreshUser()
+            whatsAppViewModel.refreshUser()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.POST_NOTIFICATIONS,
+                ) != PackageManager.PERMISSION_GRANTED
+            ) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        } else if (authState is AuthState.Unauthenticated) {
+            showInboxWithoutProfile.value = false
+            showProfileState.value = false
+            showInbox.value = false
+            showSettings.value = false
+            showSettingsMenu.value = false
+            showWhatsAppSettings.value = false
+            openNoticeId.value = null
+            reminderViewModel.refreshUser()
+            whatsAppViewModel.refreshUser()
+        }
+    }
+
+    // A PDF/text shared into NoticeSync waits until the session is restored,
+    // then becomes a local inbox import. It does not need rep permissions.
+    LaunchedEffect(pendingImport, authState) {
+        val pending = pendingImport ?: return@LaunchedEffect
+        if (authState !is AuthState.Authenticated) return@LaunchedEffect
+        inboxViewModel.refreshUser()
+        if (!pending.text.isNullOrBlank()) {
+            inboxViewModel.importText(pending.text, pending.name)
+        } else if (pending.uri != null) {
+            inboxViewModel.importContentUri(pending.uri, pending.name)
+        }
+        onPendingImportConsumed()
+    }
+
+    Scaffold(modifier = modifier.fillMaxSize()) { innerPadding ->
+        val contentModifier = Modifier.padding(innerPadding).fillMaxSize()
+        when (authState) {
+            AuthState.Checking -> LoadingIndicator(contentModifier)
+            AuthState.Unauthenticated -> AuthScreen(authViewModel, contentModifier)
+            AuthState.Authenticated -> {
+                val profileUi = profileViewModel.ui.observeAsState(ProfileUiState.Loading).value
+                val profile = if (profileUi is ProfileUiState.Loaded) profileUi.profile else null
+                val profileError = (profileUi as? ProfileUiState.Error)?.message
+                val onboarding = profileUi is ProfileUiState.Onboarding
+
+                LaunchedEffect(
+                    profile?.id,
+                    profile?.courseBranch,
+                    profile?.batchYear,
+                    profile?.section,
+                ) {
+                    inboxViewModel.refreshUser()
+                    inboxViewModel.useProfile(profile)
+                    reminderViewModel.refreshUser()
+                    whatsAppViewModel.refreshUser()
+                }
+
+                LaunchedEffect(profileViewModel) {
+                    profileViewModel.loadProfile()
+                }
+
+                when {
+                    showProfileState.value && profile != null -> {
+                        ProfileScreen(
+                            profile = profile,
+                            viewModel = profileViewModel,
+                            authViewModel = authViewModel,
+                            onBack = { showProfileState.value = false },
+                            modifier = contentModifier,
+                        )
+                    }
+                    showSettings.value -> {
+                        ReminderSettingsScreen(
+                            viewModel = reminderViewModel,
+                            onBack = { showSettings.value = false },
+                            modifier = contentModifier,
+                        )
+                    }
+                    showWhatsAppSettings.value -> {
+                        WhatsAppAutoImportScreen(
+                            viewModel = whatsAppViewModel,
+                            onBack = { showWhatsAppSettings.value = false },
+                            modifier = contentModifier,
+                        )
+                    }
+                    showSettingsMenu.value -> {
+                        SettingsScreen(
+                            onReminderSettings = { showSettings.value = true },
+                            onWhatsAppAutoImport = { showWhatsAppSettings.value = true },
+                            onBack = { showSettingsMenu.value = false },
+                            modifier = contentModifier,
+                        )
+                    }
+                    showInbox.value -> {
+                        NotificationInboxScreen(
+                            viewModel = reminderViewModel,
+                            profile = profile,
+                            pendingNoticeId = openNoticeId.value,
+                            onNoticeOpened = { noticeId ->
+                                openNoticeId.value = noticeId
+                                onPendingNoticeConsumed()
+                                showInbox.value = false
+                            },
+                            onBack = { showInbox.value = false },
+                            onSettings = { showSettings.value = true },
+                            modifier = contentModifier,
+                        )
+                    }
+                    onboarding && !showInboxWithoutProfile.value -> {
+                        OnboardingScreen(
+                            viewModel = profileViewModel,
+                            onComplete = { showInboxWithoutProfile.value = true },
+                            modifier = contentModifier,
+                        )
+                    }
+                    else -> {
+                        PersonalInboxScreen(
+                            viewModel = inboxViewModel,
+                            profile = profile,
+                            profileError = profileError,
+                            unreadCount = unreadCount,
+                            openNoticeId = openNoticeId.value,
+                            onOpenNoticeHandled = { openNoticeId.value = null },
+                            onChooseFile = {
+                                fileLauncher.launch(
+                                    arrayOf(
+                                        "application/pdf",
+                                        "image/*",
+                                        "text/plain",
+                                        "text/*",
+                                    ),
+                                )
+                            },
+                            onProfile = {
+                                showInboxWithoutProfile.value = false
+                                showProfileState.value = true
+                            },
+                            onInbox = { showInbox.value = true },
+                            onSettings = { showSettingsMenu.value = true },
+                            onRetryProfile = { profileViewModel.loadProfile() },
+                            onSignOut = { authViewModel.logout() },
+                            modifier = contentModifier,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LoadingIndicator(modifier: Modifier) {
+    androidx.compose.foundation.layout.Box(
+        modifier = modifier,
+        contentAlignment = Alignment.Center,
+    ) {
+        CircularProgressIndicator()
+    }
+}
+
+/** True when notification posting is available (API 26+ channels). */
+fun areNotificationsAvailable(context: Context): Boolean {
+    return Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+}
+
+/** True when exact alarms can be scheduled (or not required pre-S). */
+fun canScheduleExactAlarms(context: Context): Boolean {
+    val alarmManager =
+        context.getSystemService(Context.ALARM_SERVICE) as android.app.AlarmManager
+    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        alarmManager.canScheduleExactAlarms()
+    } else {
+        true
+    }
+}

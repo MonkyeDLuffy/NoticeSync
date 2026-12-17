@@ -1,0 +1,11 @@
+# Local development variables for `wrangler dev`.
+# Copy this file to `.dev.vars` and fill in your values. `.dev.vars` is
+# git-ignored — never commit real credentials.
+
+# Non-secret Supabase project config.
+SUPABASE_URL=https://<your-project>.supabase.co
+SUPABASE_JWT_ISSUER=https://<your-project>.supabase.co/auth/v1
+
+# Note: Supabase access tokens are ES256 and are verified against Supabase's
+# public JWKS endpoint ({SUPABASE_URL}/auth/v1/.well-known/jwks.json). No
+# shared JWT secret is required on the Worker.

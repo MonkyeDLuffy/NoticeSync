@@ -1,0 +1,17 @@
+.gradle/
+build/
+
+# Machine-specific / credentials out of Git
+local.properties
+*.keystore
+*.jks
+*.key
+*.peek
+
+# IDE
+.idea/
+*.iml
+.DS_Store
+
+# JVM heap dumps
+*.hprof
