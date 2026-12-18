@@ -18,7 +18,6 @@ import app.noticesync.data.ReminderRepository
 import app.noticesync.data.Profile
 import app.noticesync.data.SessionStore
 import app.noticesync.data.TextContentRepository
-import app.noticesync.data.WhatsAppRepository
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -61,7 +60,7 @@ class PersonalInboxViewModel(
     private val textRepository: TextContentRepository,
     private val personalNoticeRepository: PersonalNoticeRepository,
     private val reminderRepository: ReminderRepository,
-    private val whatsAppRepository: WhatsAppRepository,
+    private val groupNoticeSyncer: GroupNoticeSyncer,
     private val sessionStore: SessionStore,
 ) : AndroidViewModel(application) {
 
@@ -107,6 +106,16 @@ class PersonalInboxViewModel(
         }
     }
 
+    /**
+     * Pulls recipient-only group notices from the Worker into the local Room
+     * inbox (idempotent) and returns a short status message for the snackbar.
+     */
+    suspend fun syncGroupNotices(): String {
+        refreshUser()
+        val outcome = withContext(Dispatchers.IO) { groupNoticeSyncer.sync() }
+        return groupNoticeSyncer.statusMessage(outcome)
+    }
+
     /** Cancels the in-flight import, if any. Safe to call when idle. */
     fun cancelImport() {
         importCancelled = true
@@ -131,7 +140,6 @@ class PersonalInboxViewModel(
             audienceProfile = next
             val currentUser = _userId.value ?: return
             viewModelScope.launch {
-                whatsAppRepository.saveProfileContext(currentUser, next)
                 personalNoticeRepository.recalculateForProfile(currentUser, next)
             }
         }

@@ -17,8 +17,9 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         WhatsAppChatEntity::class,
         WhatsAppSeenMessageEntity::class,
         ProfileContextEntity::class,
+        GroupInboxStateEntity::class,
     ],
-    version = 7,
+    version = 8,
     exportSchema = false,
 )
 abstract class NoticeSyncDatabase : RoomDatabase() {
@@ -26,6 +27,7 @@ abstract class NoticeSyncDatabase : RoomDatabase() {
     abstract fun personalNoticeDao(): PersonalNoticeDao
     abstract fun reminderDao(): ReminderDao
     abstract fun whatsAppDao(): WhatsAppDao
+    abstract fun groupInboxDao(): GroupInboxDao
 
     companion object {
         @Volatile
@@ -139,7 +141,7 @@ abstract class NoticeSyncDatabase : RoomDatabase() {
                     NoticeSyncDatabase::class.java,
                     "noticesync-inbox.db",
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
                     .build().also { instance = it }
             }
         }
@@ -225,5 +227,27 @@ private val MIGRATION_5_6 = object : Migration(5, 6) {
 private val MIGRATION_6_7 = object : Migration(6, 7) {
     override fun migrate(db: SupportSQLiteDatabase) {
         db.execSQL("UPDATE whatsapp_settings SET autoImportEnabled = 0")
+    }
+}
+
+// Pause WhatsApp Auto-sync permanently and add idempotent group-inbox sync
+// tracking. Previously imported notices and all other local data are preserved.
+private val MIGRATION_7_8 = object : Migration(7, 8) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `group_inbox_state` (
+                `userId` TEXT NOT NULL,
+                `serverNoticeId` TEXT NOT NULL,
+                `syncedAt` INTEGER NOT NULL,
+                PRIMARY KEY(`userId`, `serverNoticeId`)
+            )
+            """.trimIndent(),
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_group_inbox_state_userId` ON `group_inbox_state` (`userId`)",
+        )
+        db.execSQL("UPDATE whatsapp_settings SET autoImportEnabled = 0")
+        db.execSQL("UPDATE whatsapp_chats SET enabled = 0")
     }
 }

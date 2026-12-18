@@ -16,20 +16,6 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/debug_file_paths" />
         </provider>
-
-        <!--
-          Debug-only test notifier: posts WhatsApp-shaped local notifications
-          that the real NotificationListenerService receives through Android.
-          Not part of the release manifest.
-        -->
-        <receiver
-            android:name=".DebugWhatsAppTestReceiver"
-            android:enabled="true"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="app.noticesync.debug.action.WA_TEST" />
-            </intent-filter>
-        </receiver>
     </application>
 
 </manifest>

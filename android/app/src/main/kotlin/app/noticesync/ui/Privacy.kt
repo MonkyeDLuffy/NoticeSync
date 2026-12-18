@@ -36,26 +36,3 @@ fun PrivacyPolicy(onClose: () -> Unit) {
         }
     }
 }
-
-@Composable
-fun NotificationConsent(grantAccess: Boolean, onAccept: () -> Unit, onDecline: () -> Unit) {
-    var policy by remember { mutableStateOf(false) }
-    Dialog(onDismissRequest = onDecline) {
-        DialogCard {
-            Column(Modifier.verticalScroll(rememberScrollState()).padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("Use WhatsApp notifications?", style = MaterialTheme.typography.headlineSmall)
-                Text("Android notification access can expose sensitive notifications from all apps. NoticeSync filters for WhatsApp and WhatsApp Business.")
-                Text("While auto-import is on, NoticeSync checks active and new notifications in the background, even when the app is closed. It reads chat and message details to detect chats and find student notices.")
-                Text("Chat names, IDs, types and detection times stay on this phone. Only selected chats save notice text. Existing chat selections resume when you turn this on. Notification content is never uploaded.")
-                Text("You can turn this off here and revoke access in Android settings. Manual imports work without access.")
-                GlassTextButton(onClick = { policy = true }) { Text("Privacy policy") }
-                GlassButton(onClick = onAccept, modifier = Modifier.fillMaxWidth()) {
-                    Text(if (grantAccess) "Continue to Android settings" else "Agree and turn on")
-                }
-                GlassOutline(onClick = onDecline, modifier = Modifier.fillMaxWidth()) { Text("Not now") }
-            }
-        }
-    }
-    if (policy) PrivacyPolicy { policy = false }
-}

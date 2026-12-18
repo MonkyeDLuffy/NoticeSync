@@ -65,6 +65,7 @@ import app.noticesync.NoticeDateHelper
 import app.noticesync.PersonalInboxViewModel
 import app.noticesync.data.NoticeRelevance
 import app.noticesync.data.PersonalNotice
+import app.noticesync.data.PersonalNoticeSource
 import app.noticesync.data.Profile
 import app.noticesync.data.ReviewDecision
 import kotlinx.coroutines.launch
@@ -87,6 +88,7 @@ fun PersonalInboxScreen(
     onOpenNoticeHandled: () -> Unit = {},
     onChooseFile: () -> Unit,
     onProfile: () -> Unit,
+    onGroups: () -> Unit,
     onInbox: () -> Unit,
     onSettings: () -> Unit,
     onRetryProfile: () -> Unit,
@@ -224,6 +226,7 @@ fun PersonalInboxScreen(
                 colors = androidx.compose.material3.TopAppBarDefaults.topAppBarColors(containerColor = androidx.compose.ui.graphics.Color.Transparent),
                     title = { Text("My notices", style = MaterialTheme.typography.headlineSmall) },
                     actions = {
+                        GlassIcon(onClick = onGroups) { Icon(Icons.Default.Groups, "Groups") }
                         GlassIcon(onClick = onInbox) {
                             BadgedBox(badge = {
                                 if (unreadCount > 0) Badge { Text(if (unreadCount > 99) "99+" else "$unreadCount") }
@@ -401,7 +404,7 @@ private fun InboxList(
                         }
                     }
                     GlassIcon(onClick = refresh, enabled = !refreshing) {
-                        Icon(Icons.Default.Refresh, "Refresh WhatsApp notices")
+                        Icon(Icons.Default.Refresh, "Sync notices")
                     }
                 }
             }
@@ -604,15 +607,26 @@ private fun PersonalNoticeCard(
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 RelevanceBadge(notice.relevance)
-                Text(
-                    text = notice.source.label,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Box(
+                    modifier = Modifier.weight(1f),
+                    contentAlignment = Alignment.CenterEnd,
+                ) {
+                    if (notice.source == PersonalNoticeSource.GROUP) {
+                        GroupSourceBadge(notice.sourceName)
+                    } else {
+                        Text(
+                            text = notice.source.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
             }
             Text(
                 text = notice.title,
@@ -648,6 +662,24 @@ private fun PersonalNoticeCard(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun GroupSourceBadge(groupName: String?) {
+    Surface(
+        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        shape = RoundedCornerShape(50),
+    ) {
+        Text(
+            text = groupName?.takeIf { it.isNotBlank() } ?: "Group",
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -854,9 +886,11 @@ private fun PersonalNoticeDetail(
 }
 
 @Composable
-private fun PasteTextDialog(
+fun PasteTextDialog(
     onDismiss: () -> Unit,
     onImport: (String) -> Unit,
+    title: String = "Paste notice text",
+    confirmLabel: String = "Import",
 ) {
     var text by remember { mutableStateOf("") }
     Dialog(
@@ -872,7 +906,7 @@ private fun PasteTextDialog(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text(
-                    text = "Paste notice text",
+                    text = title,
                     style = MaterialTheme.typography.headlineSmall,
                 )
                 Text(
@@ -901,7 +935,7 @@ private fun PasteTextDialog(
                         onClick = { onImport(text) },
                         enabled = text.isNotBlank(),
                     ) {
-                        Text(text = "Import")
+                        Text(text = confirmLabel)
                     }
                 }
             }
@@ -910,7 +944,7 @@ private fun PasteTextDialog(
 }
 
 @Composable
-private fun EditNoticeDialog(
+fun EditNoticeDialog(
     title: String,
     initialTitle: String,
     initialBody: String,

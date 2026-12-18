@@ -30,9 +30,9 @@ import app.noticesync.AuthViewModel
 import app.noticesync.PendingImport
 import app.noticesync.PersonalInboxViewModel
 import app.noticesync.ReminderViewModel
+import app.noticesync.GroupsViewModel
 import app.noticesync.ProfileUiState
 import app.noticesync.ProfileViewModel
-import app.noticesync.WhatsAppAutoImportViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -41,7 +41,7 @@ fun NoticeSyncApp(
     profileViewModel: ProfileViewModel,
     inboxViewModel: PersonalInboxViewModel,
     reminderViewModel: ReminderViewModel,
-    whatsAppViewModel: WhatsAppAutoImportViewModel,
+    groupsViewModel: GroupsViewModel,
     pendingImport: PendingImport?,
     pendingNoticeId: String?,
     onPendingImportConsumed: () -> Unit,
@@ -54,7 +54,7 @@ fun NoticeSyncApp(
     val showInbox = remember { mutableStateOf(false) }
     val showSettings = remember { mutableStateOf(false) }
     val showSettingsMenu = remember { mutableStateOf(false) }
-    val showWhatsAppSettings = remember { mutableStateOf(false) }
+    val showGroups = remember { mutableStateOf(false) }
     val openNoticeId = remember { mutableStateOf<String?>(null) }
 
     val unreadCount by reminderViewModel.unreadCount.collectAsState()
@@ -81,7 +81,7 @@ fun NoticeSyncApp(
         showInbox.value = false
         showSettings.value = false
         showSettingsMenu.value = false
-        showWhatsAppSettings.value = false
+        showGroups.value = false
         showInboxWithoutProfile.value = true
         openNoticeId.value = noticeId
         // Tapping a phone alert marks exactly that notice's inbox entry read.
@@ -93,7 +93,7 @@ fun NoticeSyncApp(
         if (authState is AuthState.Authenticated) {
             inboxViewModel.refreshUser()
             reminderViewModel.refreshUser()
-            whatsAppViewModel.refreshUser()
+            groupsViewModel.refreshGroups()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                 ContextCompat.checkSelfPermission(
                     context,
@@ -109,10 +109,10 @@ fun NoticeSyncApp(
             showInbox.value = false
             showSettings.value = false
             showSettingsMenu.value = false
-            showWhatsAppSettings.value = false
+            showGroups.value = false
             openNoticeId.value = null
             reminderViewModel.refreshUser()
-            whatsAppViewModel.refreshUser()
+            groupsViewModel.clear()
         }
     }
 
@@ -150,8 +150,16 @@ fun NoticeSyncApp(
                     ) {
                         inboxViewModel.refreshUser()
                         inboxViewModel.useProfile(profile)
+                        groupsViewModel.useProfile(profile)
                         reminderViewModel.refreshUser()
-                        whatsAppViewModel.refreshUser()
+                    }
+
+                    // Pull recipient-only group notices when the signed-in
+                    // account/profile becomes available (foreground refresh).
+                    LaunchedEffect(authState, profile?.id) {
+                        if (authState is AuthState.Authenticated && profile != null) {
+                            inboxViewModel.syncGroupNotices()
+                        }
                     }
 
                     LaunchedEffect(profileViewModel) {
@@ -176,18 +184,17 @@ fun NoticeSyncApp(
                                 modifier = contentModifier.enterPage(),
                             )
                         }
-                        showWhatsAppSettings.value -> {
-                            WhatsAppAutoImportScreen(
-                                viewModel = whatsAppViewModel,
-                                onBack = { showWhatsAppSettings.value = false },
-                                modifier = contentModifier.enterPage(),
-                            )
-                        }
                         showSettingsMenu.value -> {
                             SettingsScreen(
                                 onReminderSettings = { showSettings.value = true },
-                                onWhatsAppAutoImport = { showWhatsAppSettings.value = true },
                                 onBack = { showSettingsMenu.value = false },
+                                modifier = contentModifier.enterPage(),
+                            )
+                        }
+                        showGroups.value -> {
+                            GroupsScreen(
+                                viewModel = groupsViewModel,
+                                onBack = { showGroups.value = false },
                                 modifier = contentModifier.enterPage(),
                             )
                         }
@@ -216,7 +223,7 @@ fun NoticeSyncApp(
                         else -> {
                             PersonalInboxScreen(
                                 viewModel = inboxViewModel,
-                                onRefresh = whatsAppViewModel::refreshNotifications,
+                                onRefresh = inboxViewModel::syncGroupNotices,
                                 profile = profile,
                                 profileError = profileError,
                                 unreadCount = unreadCount,
@@ -236,6 +243,13 @@ fun NoticeSyncApp(
                                     showInboxWithoutProfile.value = false
                                     if (profileError != null) profileViewModel.loadProfile()
                                     else showProfileState.value = profile != null
+                                },
+                                onGroups = {
+                                    showInboxWithoutProfile.value = false
+                                    showProfileState.value = false
+                                    showSettings.value = false
+                                    showSettingsMenu.value = false
+                                    showGroups.value = true
                                 },
                                 onInbox = { showInbox.value = true },
                                 onSettings = { showSettingsMenu.value = true },

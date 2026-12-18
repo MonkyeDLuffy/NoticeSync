@@ -16,6 +16,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.launch
 import app.noticesync.ReminderViewModel
 import app.noticesync.data.AuthRepository
+import app.noticesync.data.GroupsRepository
 import app.noticesync.data.NoticeSyncDatabase
 import app.noticesync.data.OcrRepository
 import app.noticesync.data.PdfRepository
@@ -24,7 +25,6 @@ import app.noticesync.data.ProfileRepository
 import app.noticesync.data.ReminderRepository
 import app.noticesync.data.SessionStore
 import app.noticesync.data.TextContentRepository
-import app.noticesync.data.WhatsAppRepository
 import app.noticesync.ui.NoticeSyncApp
 
 class MainActivity : ComponentActivity() {
@@ -64,7 +64,8 @@ class MainActivity : ComponentActivity() {
             database.reminderDao(),
             personalNoticeRepository,
         )
-        val whatsAppRepository = WhatsAppRepository(database.whatsAppDao())
+        val groupsRepository = GroupsRepository(this)
+        val groupNoticeSyncer = GroupNoticeSyncer.create(this)
 
         val factory = AppViewModelFactory(
             application = application,
@@ -79,7 +80,7 @@ class MainActivity : ComponentActivity() {
             textRepository = textRepository,
             personalNoticeRepository = personalNoticeRepository,
             reminderRepository = reminderRepository,
-            whatsAppRepository = whatsAppRepository,
+            noticeSyncer = groupNoticeSyncer,
             sessionStore = sessionStore,
         )
         val reminderFactory = ReminderViewModelFactory(
@@ -87,10 +88,14 @@ class MainActivity : ComponentActivity() {
             reminderRepository = reminderRepository,
             sessionStore = sessionStore,
         )
-        val whatsAppFactory = WhatsAppAutoImportViewModelFactory(
+        val groupsFactory = GroupsViewModelFactory(
             application = application,
-            repository = whatsAppRepository,
+            groupsRepository = groupsRepository,
+            pdfRepository = pdfRepository,
+            ocrRepository = ocrRepository,
+            textRepository = textRepository,
             sessionStore = sessionStore,
+            noticeSyncer = groupNoticeSyncer,
         )
 
         setContent {
@@ -98,7 +103,7 @@ class MainActivity : ComponentActivity() {
             val profileViewModel: ProfileViewModel = viewModel(factory = factory)
             val inboxViewModel: PersonalInboxViewModel = viewModel(factory = inboxFactory)
             val reminderViewModel: ReminderViewModel = viewModel(factory = reminderFactory)
-            val whatsAppViewModel: WhatsAppAutoImportViewModel = viewModel(factory = whatsAppFactory)
+            val groupsViewModel: GroupsViewModel = viewModel(factory = groupsFactory)
             // Observe the LiveData as Compose state; keying LaunchedEffect on the
             // LiveData instance itself would only run once and miss auth changes.
             val authState by authViewModel.state.observeAsState(AuthState.Checking)
@@ -108,7 +113,7 @@ class MainActivity : ComponentActivity() {
                 profileViewModel = profileViewModel,
                 inboxViewModel = inboxViewModel,
                 reminderViewModel = reminderViewModel,
-                whatsAppViewModel = whatsAppViewModel,
+                groupsViewModel = groupsViewModel,
                 pendingImport = pendingImport.value,
                 pendingNoticeId = pendingNoticeId.value,
                 onPendingImportConsumed = { pendingImport.value = null },
@@ -125,6 +130,8 @@ class MainActivity : ComponentActivity() {
                         val userId = sessionStore.userId?.takeIf { it.isNotBlank() }
                         if (userId != null) {
                             activeUserId = userId
+                            GroupNoticeSyncWorker.schedulePeriodic(applicationContext)
+                            GroupNoticeSyncWorker.enqueueOneTime(applicationContext)
                             lifecycleScope.launch {
                                 reminderRepository.reconcile(userId)
                             }
@@ -133,6 +140,7 @@ class MainActivity : ComponentActivity() {
                     is AuthState.Unauthenticated -> {
                         val userId = activeUserId ?: sessionStore.userId
                         activeUserId = null
+                        GroupNoticeSyncWorker.cancel(applicationContext)
                         if (!userId.isNullOrBlank()) {
                             lifecycleScope.launch {
                                 reminderRepository.cancelAllReminders(userId)

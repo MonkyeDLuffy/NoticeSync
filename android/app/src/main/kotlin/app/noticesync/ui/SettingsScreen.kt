@@ -22,12 +22,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 
-/** App settings hub: reminder settings and WhatsApp Auto-import. */
+/** App settings hub: reminder settings and privacy policy. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
     onReminderSettings: () -> Unit,
-    onWhatsAppAutoImport: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -76,27 +75,6 @@ fun SettingsScreen(
                     )
                     Text(
                         text = "Choose when to get an alert before a deadline.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-            GlassCard(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(onClick = onWhatsAppAutoImport),
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Icon(Icons.Default.ChatBubbleOutline, null, tint = MaterialTheme.colorScheme.primary)
-                    Text(
-                        text = "WhatsApp Auto-import",
-                        style = MaterialTheme.typography.titleMedium,
-                    )
-                    Text(
-                        text = "Choose which chats can add notices to this phone.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

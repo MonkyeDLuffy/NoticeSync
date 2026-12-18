@@ -23,13 +23,24 @@ object NoticeDateHelper {
         }
     }
 
+    private val isoMillisFormat: ThreadLocal<SimpleDateFormat> = ThreadLocal.withInitial {
+        SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }
+    }
+
     /** Parses an ISO-8601 UTC timestamp; returns null if it cannot be parsed. */
     fun parseIsoUtc(value: String?): Date? {
         if (value == null || value.isBlank()) return null
+        val trimmed = value.trim()
         return try {
-            isoFormat.get().parse(value)
+            isoFormat.get().parse(trimmed)
         } catch (_: ParseException) {
-            null
+            try {
+                isoMillisFormat.get().parse(trimmed)
+            } catch (_: ParseException) {
+                null
+            }
         }
     }
 

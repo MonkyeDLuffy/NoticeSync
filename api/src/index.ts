@@ -36,6 +36,240 @@ function requireField(record: Json, field: string): string {
   return String(value);
 }
 
+function isUniqueConstraintError(e: unknown): boolean {
+  const message = String((e as { message?: string } | null)?.message ?? e);
+  return /unique constraint failed/i.test(message);
+}
+
+/* ------------------------------------------------------------------ */
+/* permanent public NID                                               */
+/* ------------------------------------------------------------------ */
+
+const NID_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // 32 unambiguous chars
+
+function generateNidCandidate(): string {
+  const bytes = new Uint8Array(8);
+  crypto.getRandomValues(bytes);
+  let out = "";
+  for (let i = 0; i < bytes.length; i++) {
+    out += NID_ALPHABET[bytes[i] % NID_ALPHABET.length];
+  }
+  return `NS-${out}`;
+}
+
+/**
+ * Allocates a fresh NID by reserving it in nid_registry first. The registry
+ * primary key enforces uniqueness in D1; collisions are retried. Registry rows
+ * are never removed after being issued to a profile, so NIDs stay reserved
+ * even if the profile is later deleted.
+ */
+async function allocateNid(env: Env, userId: string): Promise<string> {
+  const now = new Date().toISOString();
+  let lastError: unknown = null;
+  for (let attempt = 0; attempt < 16; attempt++) {
+    const nid = generateNidCandidate();
+    try {
+      await env.DB.prepare(
+        "INSERT INTO nid_registry (nid, user_id, issued_at) VALUES (?, ?, ?)",
+      )
+        .bind(nid, userId, now)
+        .run();
+      return nid;
+    } catch (e) {
+      lastError = e;
+      if (!isUniqueConstraintError(e)) throw e;
+    }
+  }
+  throw lastError ?? new Error("could not allocate a unique NID");
+}
+
+/** Releases a reservation that was never attached to a profile row. */
+async function releaseUnusedNid(env: Env, nid: string, userId: string) {
+  await env.DB.prepare(
+    "DELETE FROM nid_registry WHERE nid = ? AND user_id = ?",
+  )
+    .bind(nid, userId)
+    .run();
+}
+
+/** Returns the profile row with a permanent NID, assigning one if missing. */
+async function ensureProfileNid(env: Env, userId: string, row: Json): Promise<Json> {
+  const current = typeof row.nid === "string" ? row.nid.trim() : "";
+  if (current) return row;
+  const nid = await allocateNid(env, userId);
+  const result = await env.DB.prepare(
+    "UPDATE profiles SET nid = ? WHERE id = ? AND (nid IS NULL OR nid = '')",
+  )
+    .bind(nid, userId)
+    .run();
+  if ((result.meta?.changes ?? 0) > 0) {
+    return { ...row, nid };
+  }
+  // A concurrent request assigned an NID first (or the profile disappeared).
+  await releaseUnusedNid(env, nid, userId);
+  const refreshed = await env.DB.prepare("SELECT * FROM profiles WHERE id = ?")
+    .bind(userId)
+    .first();
+  return (refreshed as Json | null) ?? row;
+}
+
+/* ------------------------------------------------------------------ */
+/* groups helpers                                                     */
+/* ------------------------------------------------------------------ */
+
+type GroupMembership = { role: string; audienceLabel: string | null };
+
+async function getGroupMembership(
+  env: Env,
+  groupId: string,
+  userId: string,
+): Promise<GroupMembership | null> {
+  const row = await env.DB.prepare(
+    "SELECT role, audience_label FROM group_members WHERE group_id = ? AND user_id = ?",
+  )
+    .bind(groupId, userId)
+    .first();
+  if (!row) return null;
+  const r = row as Json;
+  return {
+    role: String(r.role),
+    audienceLabel: r.audience_label == null ? null : String(r.audience_label),
+  };
+}
+
+function parseAliasesJson(value: unknown): string[] {
+  if (typeof value !== "string" || !value.trim()) return [];
+  try {
+    const parsed = JSON.parse(value);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.map((v) => String(v)).filter((v) => v.trim().length > 0);
+  } catch {
+    return [];
+  }
+}
+
+async function getGroupLabels(
+  env: Env,
+  groupId: string,
+): Promise<Array<{ label: string; aliases: string[] }>> {
+  const { results } = await env.DB.prepare(
+    "SELECT label, aliases_json FROM group_labels WHERE group_id = ? ORDER BY lower(label)",
+  )
+    .bind(groupId)
+    .all();
+  return ((results ?? []) as Json[]).map((row) => ({
+    label: String(row.label),
+    aliases: parseAliasesJson(row.aliases_json),
+  }));
+}
+
+async function getGroupMembers(env: Env, groupId: string): Promise<Json[]> {
+  const { results } = await env.DB.prepare(
+    `SELECT gm.user_id, gm.role, gm.audience_label, gm.created_at,
+            p.full_name, p.username, p.nid
+     FROM group_members gm
+     LEFT JOIN profiles p ON p.id = gm.user_id
+     WHERE gm.group_id = ?
+     ORDER BY gm.created_at, gm.user_id`,
+  )
+    .bind(groupId)
+    .all();
+  return ((results ?? []) as Json[]).map((row) => ({
+    user_id: row.user_id,
+    full_name: row.full_name ?? null,
+    username: row.username ?? null,
+    nid: row.nid ?? null,
+    role: row.role,
+    audience_label: row.audience_label ?? null,
+    created_at: row.created_at,
+  }));
+}
+
+async function groupDetailJson(
+  env: Env,
+  groupId: string,
+  membership: GroupMembership,
+): Promise<Json | null> {
+  const group = await env.DB.prepare(
+    "SELECT id, name, created_by, created_at, updated_at FROM groups WHERE id = ?",
+  )
+    .bind(groupId)
+    .first();
+  if (!group) return null;
+  const g = group as Json;
+  const labels = await getGroupLabels(env, groupId);
+  const members = await getGroupMembers(env, groupId);
+  return {
+    id: g.id,
+    name: g.name,
+    created_by: g.created_by,
+    role: membership.role,
+    audience_label: membership.audienceLabel,
+    member_count: members.length,
+    labels,
+    members,
+    created_at: g.created_at,
+    updated_at: g.updated_at,
+  };
+}
+
+function groupNoticeToJson(row: Json, recipientCount?: number): Json {
+  const out: Json = {
+    id: row.id,
+    group_id: row.group_id,
+    group_name: row.group_name ?? null,
+    sender_id: row.sender_id,
+    sender_username: row.sender_username ?? null,
+    title: row.title,
+    body: row.body,
+    original_text: row.original_text ?? null,
+    intended_audience: row.intended_audience ?? "",
+    audience_label: row.audience_label ?? null,
+    deadline: row.deadline ?? null,
+    send_to_all: Boolean(row.send_to_all),
+    created_at: row.created_at,
+    delivered_at: row.delivered_at ?? null,
+  };
+  if (recipientCount !== undefined) out.recipient_count = recipientCount;
+  return out;
+}
+
+async function findConfiguredLabel(
+  env: Env,
+  groupId: string,
+  label: string,
+): Promise<string | null> {
+  const row = await env.DB.prepare(
+    "SELECT label FROM group_labels WHERE group_id = ? AND lower(label) = lower(?)",
+  )
+    .bind(groupId, label)
+    .first();
+  return row ? String((row as Json).label) : null;
+}
+
+async function getGroupNoticeWithCount(
+  env: Env,
+  noticeId: string,
+): Promise<Json | null> {
+  const row = await env.DB.prepare(
+    `SELECT n.*, g.name AS group_name, p.username AS sender_username
+     FROM group_notices n
+     JOIN groups g ON g.id = n.group_id
+     LEFT JOIN profiles p ON p.id = n.sender_id
+     WHERE n.id = ?`,
+  )
+    .bind(noticeId)
+    .first();
+  if (!row) return null;
+  const countRow = await env.DB.prepare(
+    "SELECT COUNT(*) AS c FROM notice_deliveries WHERE notice_id = ?",
+  )
+    .bind(noticeId)
+    .first();
+  const count = Number((countRow as Json | null)?.c ?? 0);
+  return groupNoticeToJson(row as Json, count);
+}
+
 /* ------------------------------------------------------------------ */
 /* auth                                                               */
 /* ------------------------------------------------------------------ */
@@ -205,6 +439,9 @@ export default {
         );
       }
 
+      // Existing accounts receive a permanent public NID on first read.
+      const profileRow = await ensureProfileNid(env, userId, result as Json);
+
       // Expose the caller's notice-publishing permissions, derived from the
       // trusted class_memberships table (never from the editable profile).
       const memberships = await getMemberships(env, userId);
@@ -216,7 +453,7 @@ export default {
       return json(
         {
           profile: {
-            ...profileRowToJson(result),
+            ...profileRowToJson(profileRow),
             can_publish: canPublish,
             publish_targets: publishTargets,
           },
@@ -283,7 +520,8 @@ export default {
         return error(String(e?.message ?? e), 400);
       }
 
-      // Enforce case-insensitive username uniqueness.
+      // Enforce case-insensitive username uniqueness. The unique indexes on
+      // profiles are the final guard against concurrent requests.
       const existing = await env.DB.prepare(
         "SELECT id FROM profiles WHERE lower(username) = lower(?) AND id != ?",
       )
@@ -293,48 +531,118 @@ export default {
         return error("username is already taken", 409);
       }
 
-      // Upsert the profile. New users are assigned the student role.
+      // Upsert the profile. New users are assigned the student role. The
+      // public NID is generated server-side and is never taken from the request
+      // body; an existing account's NID is never changed by a profile update.
       const now = new Date().toISOString();
-      await env.DB.prepare(
-        `INSERT INTO profiles (
-          id, full_name, username, college, course_branch, batch_year,
-          semester, section, lab_group, roll_number, erp_number,
-          role, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'student', ?, ?)
-        ON CONFLICT(id) DO UPDATE SET
-          full_name = excluded.full_name,
-          username = excluded.username,
-          college = excluded.college,
-          course_branch = excluded.course_branch,
-          batch_year = excluded.batch_year,
-          semester = excluded.semester,
-          section = excluded.section,
-          lab_group = excluded.lab_group,
-          roll_number = excluded.roll_number,
-          erp_number = excluded.erp_number,
-          updated_at = excluded.updated_at`,
+      const currentRow = await env.DB.prepare(
+        "SELECT * FROM profiles WHERE id = ?",
       )
-        .bind(
-          userId,
-          fullName,
-          username,
-          college,
-          courseBranch,
-          batchYear,
-          semester,
-          section,
-          labGroup,
-          rollNumber,
-          erpNumber,
-          now,
-          now,
-        )
-        .run();
+        .bind(userId)
+        .first();
+      const existingRow = currentRow ? (currentRow as Json) : null;
+      const existingNid = typeof existingRow?.nid === "string"
+        ? existingRow.nid.trim()
+        : "";
+      let reservedNid: string | null = null;
+      let nidToAssign: string | null = null;
+      try {
+        if (!existingRow) {
+          reservedNid = await allocateNid(env, userId);
+          await env.DB.prepare(
+            `INSERT INTO profiles (
+              id, full_name, username, college, course_branch, batch_year,
+              semester, section, lab_group, roll_number, erp_number,
+              role, nid, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'student', ?, ?, ?)`,
+          )
+            .bind(
+              userId,
+              fullName,
+              username,
+              college,
+              courseBranch,
+              batchYear,
+              semester,
+              section,
+              labGroup,
+              rollNumber,
+              erpNumber,
+              reservedNid,
+              now,
+              now,
+            )
+            .run();
+        } else if (!existingNid) {
+          nidToAssign = await allocateNid(env, userId);
+          await env.DB.prepare(
+            `UPDATE profiles SET
+              full_name = ?, username = ?, college = ?, course_branch = ?,
+              batch_year = ?, semester = ?, section = ?, lab_group = ?,
+              roll_number = ?, erp_number = ?, updated_at = ?,
+              nid = CASE WHEN nid IS NULL OR nid = '' THEN ? ELSE nid END
+             WHERE id = ?`,
+          )
+            .bind(
+              fullName,
+              username,
+              college,
+              courseBranch,
+              batchYear,
+              semester,
+              section,
+              labGroup,
+              rollNumber,
+              erpNumber,
+              now,
+              nidToAssign,
+              userId,
+            )
+            .run();
+        } else {
+          await env.DB.prepare(
+            `UPDATE profiles SET
+              full_name = ?, username = ?, college = ?, course_branch = ?,
+              batch_year = ?, semester = ?, section = ?, lab_group = ?,
+              roll_number = ?, erp_number = ?, updated_at = ?
+             WHERE id = ?`,
+          )
+            .bind(
+              fullName,
+              username,
+              college,
+              courseBranch,
+              batchYear,
+              semester,
+              section,
+              labGroup,
+              rollNumber,
+              erpNumber,
+              now,
+              userId,
+            )
+            .run();
+        }
+      } catch (e) {
+        if (reservedNid) await releaseUnusedNid(env, reservedNid, userId);
+        if (nidToAssign) await releaseUnusedNid(env, nidToAssign, userId);
+        if (isUniqueConstraintError(e)) {
+          return error("username is already taken", 409);
+        }
+        throw e;
+      }
 
       const row = await env.DB.prepare("SELECT * FROM profiles WHERE id = ?")
         .bind(userId)
         .first();
-      return json({ profile: profileRowToJson(row as Json) });
+      let profileRow = row as Json;
+      // If a concurrent request won the NID assignment, discard our unused
+      // reservation; ensureProfileNid also lazily fills a missing NID.
+      if (nidToAssign && profileRow.nid !== nidToAssign) {
+        await releaseUnusedNid(env, nidToAssign, userId);
+      }
+      profileRow = await ensureProfileNid(env, userId, profileRow);
+      return json({ profile: profileRowToJson(profileRow) });
     }
 
     /* -------------------------------------------------------------- */
@@ -588,6 +896,639 @@ export default {
       return json({ notice: noticeRowToJson(updated as Json) }, 200);
     }
 
+    /* -------------------------------------------------------------- */
+    /*  Groups — lightweight groups, membership, labels, sending      */
+    /* -------------------------------------------------------------- */
+
+    if (path === "/groups" && method === "GET") {
+      let userId: string;
+      try {
+        userId = await authenticatedUserId(request, env);
+      } catch (e) {
+        return error(String(e?.message ?? e), 401);
+      }
+      const { results } = await env.DB.prepare(
+        `SELECT g.id, g.name, g.created_by, g.created_at, g.updated_at,
+                gm.role AS my_role, gm.audience_label AS my_audience_label,
+                (SELECT COUNT(*) FROM group_members gm2 WHERE gm2.group_id = g.id) AS member_count
+         FROM groups g
+         JOIN group_members gm ON gm.group_id = g.id AND gm.user_id = ?
+         ORDER BY g.created_at DESC`,
+      )
+        .bind(userId)
+        .all();
+      const rows = (results ?? []) as Json[];
+      const groups = [];
+      for (const row of rows) {
+        groups.push({
+          id: row.id,
+          name: row.name,
+          created_by: row.created_by,
+          role: row.my_role,
+          audience_label: row.my_audience_label ?? null,
+          member_count: Number(row.member_count ?? 0),
+          labels: await getGroupLabels(env, String(row.id)),
+          created_at: row.created_at,
+          updated_at: row.updated_at,
+        });
+      }
+      return json({ groups }, 200);
+    }
+
+    if (path === "/groups" && method === "POST") {
+      let userId: string;
+      try {
+        userId = await authenticatedUserId(request, env);
+      } catch (e) {
+        return error(String(e?.message ?? e), 401);
+      }
+      let body: Json;
+      try {
+        body = (await request.json()) as Json;
+      } catch {
+        return error("invalid JSON body", 400);
+      }
+      let name: string;
+      try {
+        name = requireField(body, "name").trim();
+      } catch (e) {
+        return error(String(e?.message ?? e), 400);
+      }
+      if (name.length < 1 || name.length > 100) {
+        return error("group name must be between 1 and 100 characters", 400);
+      }
+      const id = crypto.randomUUID();
+      const now = new Date().toISOString();
+      await env.DB.batch([
+        env.DB.prepare(
+          "INSERT INTO groups (id, name, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+        ).bind(id, name, userId, now, now),
+        env.DB.prepare(
+          `INSERT INTO group_members (group_id, user_id, role, audience_label, created_at, updated_at)
+           VALUES (?, ?, 'admin', NULL, ?, ?)`,
+        ).bind(id, userId, now, now),
+      ]);
+      const detail = await groupDetailJson(env, id, {
+        role: "admin",
+        audienceLabel: null,
+      });
+      return json({ group: detail }, 200);
+    }
+
+    const groupDetailMatch = path.match(/^\/groups\/([^\/]+)$/);
+    if (groupDetailMatch && method === "GET") {
+      let userId: string;
+      try {
+        userId = await authenticatedUserId(request, env);
+      } catch (e) {
+        return error(String(e?.message ?? e), 401);
+      }
+      const groupId = decodeURIComponent(groupDetailMatch[1]);
+      const groupExists = await env.DB.prepare(
+        "SELECT id FROM groups WHERE id = ?",
+      )
+        .bind(groupId)
+        .first();
+      if (!groupExists) return error("group not found", 404);
+      const membership = await getGroupMembership(env, groupId, userId);
+      if (!membership) return error("not a member of this group", 403);
+      const detail = await groupDetailJson(env, groupId, membership);
+      return json({ group: detail }, 200);
+    }
+
+    const groupMembersMatch = path.match(/^\/groups\/([^\/]+)\/members$/);
+    if (groupMembersMatch && method === "POST") {
+      let userId: string;
+      try {
+        userId = await authenticatedUserId(request, env);
+      } catch (e) {
+        return error(String(e?.message ?? e), 401);
+      }
+      const groupId = decodeURIComponent(groupMembersMatch[1]);
+      const groupExists = await env.DB.prepare(
+        "SELECT id FROM groups WHERE id = ?",
+      )
+        .bind(groupId)
+        .first();
+      if (!groupExists) return error("group not found", 404);
+      const membership = await getGroupMembership(env, groupId, userId);
+      if (!membership) return error("not a member of this group", 403);
+      if (membership.role !== "admin") {
+        return error("admin role required", 403);
+      }
+
+      let body: Json;
+      try {
+        body = (await request.json()) as Json;
+      } catch {
+        return error("invalid JSON body", 400);
+      }
+      let identifier: string;
+      try {
+        identifier = requireField(body, "identifier").trim();
+      } catch (e) {
+        return error(String(e?.message ?? e), 400);
+      }
+      let target: Json | null = null;
+      if (identifier.startsWith("@")) {
+        const username = identifier.slice(1).trim();
+        if (!username) return error("missing username after @", 400);
+        const row = await env.DB.prepare(
+          "SELECT id, full_name, username, nid FROM profiles WHERE lower(username) = lower(?)",
+        )
+          .bind(username)
+          .first();
+        target = row ? (row as Json) : null;
+      } else {
+        const row = await env.DB.prepare(
+          "SELECT id, full_name, username, nid FROM profiles WHERE upper(nid) = upper(?)",
+        )
+          .bind(identifier)
+          .first();
+        target = row ? (row as Json) : null;
+      }
+      if (!target) {
+        return error("no account matches that @username or NID", 404);
+      }
+      const targetId = String(target.id);
+      const already = await env.DB.prepare(
+        "SELECT 1 AS present FROM group_members WHERE group_id = ? AND user_id = ?",
+      )
+        .bind(groupId, targetId)
+        .first();
+      if (already) return error("user is already a member of this group", 409);
+
+      const now = new Date().toISOString();
+      await env.DB.prepare(
+        `INSERT INTO group_members (group_id, user_id, role, audience_label, created_at, updated_at)
+         VALUES (?, ?, 'member', NULL, ?, ?)`,
+      )
+        .bind(groupId, targetId, now, now)
+        .run();
+      const members = await getGroupMembers(env, groupId);
+      const member = members.find((m) => String(m.user_id) === targetId) ?? null;
+      const detail = await groupDetailJson(env, groupId, membership);
+      return json({ member, group: detail }, 200);
+    }
+
+    const groupMemberMatch = path.match(/^\/groups\/([^\/]+)\/members\/([^\/]+)$/);
+    if (groupMemberMatch && method === "PUT") {
+      let userId: string;
+      try {
+        userId = await authenticatedUserId(request, env);
+      } catch (e) {
+        return error(String(e?.message ?? e), 401);
+      }
+      const groupId = decodeURIComponent(groupMemberMatch[1]);
+      const targetId = decodeURIComponent(groupMemberMatch[2]);
+      const groupExists = await env.DB.prepare(
+        "SELECT id FROM groups WHERE id = ?",
+      )
+        .bind(groupId)
+        .first();
+      if (!groupExists) return error("group not found", 404);
+      const membership = await getGroupMembership(env, groupId, userId);
+      if (!membership) return error("not a member of this group", 403);
+      if (membership.role !== "admin") {
+        return error("admin role required", 403);
+      }
+      let body: Json;
+      try {
+        body = (await request.json()) as Json;
+      } catch {
+        return error("invalid JSON body", 400);
+      }
+      const targetRow = await env.DB.prepare(
+        "SELECT role, audience_label FROM group_members WHERE group_id = ? AND user_id = ?",
+      )
+        .bind(groupId, targetId)
+        .first();
+      if (!targetRow) return error("member not found", 404);
+      const target = targetRow as Json;
+      let nextRole = String(target.role);
+      if ("role" in body && body.role !== undefined) {
+        const role = String(body.role);
+        if (role !== "admin" && role !== "member") {
+          return error("invalid role", 400);
+        }
+        if (target.role === "admin" && role === "member") {
+          const countRow = await env.DB.prepare(
+            "SELECT COUNT(*) AS c FROM group_members WHERE group_id = ? AND role = 'admin'",
+          )
+            .bind(groupId)
+            .first();
+          const adminCount = Number((countRow as Json | null)?.c ?? 0);
+          if (adminCount <= 1) {
+            return error("group must keep at least one admin", 400);
+          }
+        }
+        nextRole = role;
+      }
+      let nextAudience: string | null =
+        target.audience_label == null ? null : String(target.audience_label);
+      if ("audience_label" in body) {
+        const raw = body.audience_label;
+        if (raw == null || String(raw).trim() === "") {
+          nextAudience = null;
+        } else {
+          const canonical = await findConfiguredLabel(
+            env,
+            groupId,
+            String(raw).trim(),
+          );
+          if (!canonical) {
+            return error("audience label is not configured for this group", 400);
+          }
+          nextAudience = canonical;
+        }
+      }
+      const now = new Date().toISOString();
+      await env.DB.prepare(
+        `UPDATE group_members
+         SET role = ?, audience_label = ?, updated_at = ?
+         WHERE group_id = ? AND user_id = ?`,
+      )
+        .bind(nextRole, nextAudience, now, groupId, targetId)
+        .run();
+      const members = await getGroupMembers(env, groupId);
+      const member = members.find((m) => String(m.user_id) === targetId) ?? null;
+      return json({ member }, 200);
+    }
+
+    const groupLabelsMatch = path.match(/^\/groups\/([^\/]+)\/labels$/);
+    if (groupLabelsMatch && (method === "PUT" || method === "DELETE")) {
+      let userId: string;
+      try {
+        userId = await authenticatedUserId(request, env);
+      } catch (e) {
+        return error(String(e?.message ?? e), 401);
+      }
+      const groupId = decodeURIComponent(groupLabelsMatch[1]);
+      const groupExists = await env.DB.prepare(
+        "SELECT id FROM groups WHERE id = ?",
+      )
+        .bind(groupId)
+        .first();
+      if (!groupExists) return error("group not found", 404);
+      const membership = await getGroupMembership(env, groupId, userId);
+      if (!membership) return error("not a member of this group", 403);
+      if (membership.role !== "admin") {
+        return error("admin role required", 403);
+      }
+      const now = new Date().toISOString();
+
+      if (method === "DELETE") {
+        const label = (url.searchParams.get("label") ?? "").trim();
+        if (!label) return error("missing required query parameter: label", 400);
+        const existing = await env.DB.prepare(
+          "SELECT id, label FROM group_labels WHERE group_id = ? AND lower(label) = lower(?)",
+        )
+          .bind(groupId, label)
+          .first();
+        if (!existing) return error("audience label not found", 404);
+        const existingRow = existing as Json;
+        await env.DB.batch([
+          env.DB.prepare(
+            `UPDATE group_members SET audience_label = NULL, updated_at = ?
+             WHERE group_id = ? AND lower(audience_label) = lower(?)`,
+          ).bind(now, groupId, String(existingRow.label)),
+          env.DB.prepare("DELETE FROM group_labels WHERE id = ?").bind(
+            existingRow.id,
+          ),
+        ]);
+        return json({ labels: await getGroupLabels(env, groupId) }, 200);
+      }
+
+      let body: Json;
+      try {
+        body = (await request.json()) as Json;
+      } catch {
+        return error("invalid JSON body", 400);
+      }
+      let label: string;
+      try {
+        label = requireField(body, "label").trim();
+      } catch (e) {
+        return error(String(e?.message ?? e), 400);
+      }
+      if (label.length < 1 || label.length > 100) {
+        return error("audience label must be between 1 and 100 characters", 400);
+      }
+      let aliases: string[] = [];
+      if ("aliases" in body && body.aliases != null) {
+        if (!Array.isArray(body.aliases)) {
+          return error("aliases must be an array of strings", 400);
+        }
+        const seen = new Set<string>();
+        for (const item of body.aliases) {
+          const alias = String(item).trim();
+          if (!alias) continue;
+          const key = alias.toLowerCase();
+          if (key === label.toLowerCase() || seen.has(key)) continue;
+          seen.add(key);
+          aliases.push(alias);
+        }
+        if (aliases.length > 30) {
+          return error("too many aliases (maximum 30)", 400);
+        }
+      }
+      const aliasesJson = JSON.stringify(aliases);
+      const previousRaw = body.previous_label;
+      const previousLabel =
+        previousRaw == null ? "" : String(previousRaw).trim();
+
+      if (previousLabel) {
+        const existing = await env.DB.prepare(
+          "SELECT id, label FROM group_labels WHERE group_id = ? AND lower(label) = lower(?)",
+        )
+          .bind(groupId, previousLabel)
+          .first();
+        if (!existing) return error("audience label not found", 404);
+        const existingRow = existing as Json;
+        const collision = await env.DB.prepare(
+          "SELECT id FROM group_labels WHERE group_id = ? AND lower(label) = lower(?) AND id != ?",
+        )
+          .bind(groupId, label, existingRow.id)
+          .first();
+        if (collision) return error("audience label already exists", 409);
+        try {
+          await env.DB.batch([
+            env.DB.prepare(
+              "UPDATE group_labels SET label = ?, aliases_json = ?, updated_at = ? WHERE id = ?",
+            ).bind(label, aliasesJson, now, existingRow.id),
+            env.DB.prepare(
+              `UPDATE group_members SET audience_label = ?, updated_at = ?
+               WHERE group_id = ? AND lower(audience_label) = lower(?)`,
+            ).bind(label, now, groupId, String(existingRow.label)),
+          ]);
+        } catch (e) {
+          if (isUniqueConstraintError(e)) {
+            return error("audience label already exists", 409);
+          }
+          throw e;
+        }
+      } else {
+        const existing = await env.DB.prepare(
+          "SELECT id FROM group_labels WHERE group_id = ? AND lower(label) = lower(?)",
+        )
+          .bind(groupId, label)
+          .first();
+        if (existing) return error("audience label already exists", 409);
+        try {
+          await env.DB.prepare(
+            `INSERT INTO group_labels (id, group_id, label, aliases_json, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?)`,
+          )
+            .bind(crypto.randomUUID(), groupId, label, aliasesJson, now, now)
+            .run();
+        } catch (e) {
+          if (isUniqueConstraintError(e)) {
+            return error("audience label already exists", 409);
+          }
+          throw e;
+        }
+      }
+      return json({ labels: await getGroupLabels(env, groupId) }, 200);
+    }
+
+    const groupNoticesMatch = path.match(/^\/groups\/([^\/]+)\/notices$/);
+    if (groupNoticesMatch && method === "POST") {
+      let userId: string;
+      try {
+        userId = await authenticatedUserId(request, env);
+      } catch (e) {
+        return error(String(e?.message ?? e), 401);
+      }
+      const groupId = decodeURIComponent(groupNoticesMatch[1]);
+      const groupExists = await env.DB.prepare(
+        "SELECT id FROM groups WHERE id = ?",
+      )
+        .bind(groupId)
+        .first();
+      if (!groupExists) return error("group not found", 404);
+      const membership = await getGroupMembership(env, groupId, userId);
+      if (!membership) return error("not a member of this group", 403);
+      if (membership.role !== "admin") {
+        return error("admin role required", 403);
+      }
+
+      let body: Json;
+      try {
+        body = (await request.json()) as Json;
+      } catch {
+        return error("invalid JSON body", 400);
+      }
+      if ("send_to_all" in body && typeof body.send_to_all !== "boolean") {
+        return error("send_to_all must be a boolean", 400);
+      }
+      const sendToAll = body.send_to_all === true;
+      let title: string, bodyText: string, clientKey: string;
+      let originalText: string | null = null;
+      let deadline: string | null = null;
+      let intendedAudience = "";
+      try {
+        title = requireField(body, "title").trim();
+        bodyText = requireField(body, "body").trim();
+        clientKey = requireField(body, "client_key").trim();
+        if (!title || !bodyText) throw new Error("title and body are required");
+        if (clientKey.length > 200) throw new Error("client_key too long");
+        if ("original_text" in body && body.original_text != null) {
+          originalText = String(body.original_text) || null;
+        }
+        if ("deadline" in body && body.deadline != null && body.deadline !== undefined) {
+          deadline = String(body.deadline).trim() || null;
+        }
+        if ("intended_audience" in body && body.intended_audience != null) {
+          intendedAudience = String(body.intended_audience).trim();
+        }
+      } catch (e) {
+        return error(String(e?.message ?? e), 400);
+      }
+
+      // A targeted send must name a configured label. Missing labels are never
+      // widened to everyone; "Send to all" must be sent explicitly as true.
+      let audienceCanonical: string | null = null;
+      if (!sendToAll) {
+        const raw = body.audience_label == null ? "" : String(body.audience_label).trim();
+        if (!raw) {
+          return error("audience_label is required unless send_to_all is true", 400);
+        }
+        audienceCanonical = await findConfiguredLabel(env, groupId, raw);
+        if (!audienceCanonical) {
+          return error("audience label is not configured for this group", 400);
+        }
+      }
+      const finalAudience =
+        intendedAudience || (sendToAll ? "All group members" : audienceCanonical!);
+
+      // Idempotent retry: the same admin + group + client_key returns the
+      // originally stored notice without creating duplicate deliveries.
+      const existingNotice = await env.DB.prepare(
+        "SELECT id FROM group_notices WHERE sender_id = ? AND group_id = ? AND client_key = ?",
+      )
+        .bind(userId, groupId, clientKey)
+        .first();
+      if (existingNotice) {
+        const existingId = String((existingNotice as Json).id);
+        const notice = await getGroupNoticeWithCount(env, existingId);
+        return json(
+          {
+            notice,
+            recipient_count: Number((notice as Json | null)?.recipient_count ?? 0),
+            idempotent: true,
+          },
+          200,
+        );
+      }
+
+      const { results } = sendToAll
+        ? await env.DB.prepare(
+            "SELECT user_id FROM group_members WHERE group_id = ?",
+          )
+            .bind(groupId)
+            .all()
+        : await env.DB.prepare(
+            `SELECT user_id FROM group_members
+             WHERE group_id = ? AND audience_label IS NOT NULL
+               AND lower(audience_label) = lower(?)`,
+          )
+            .bind(groupId, audienceCanonical)
+            .all();
+      const recipients = ((results ?? []) as Json[]).map((r) =>
+        String(r.user_id)
+      );
+      if (!sendToAll && recipients.length === 0) {
+        return error("no group members have that audience label", 400);
+      }
+      if (recipients.length === 0) {
+        return error("group has no members", 400);
+      }
+
+      const id = crypto.randomUUID();
+      const now = new Date().toISOString();
+      const statements = [
+        env.DB.prepare(
+          `INSERT INTO group_notices (
+            id, group_id, sender_id, client_key, title, body, original_text,
+            intended_audience, audience_label, deadline, send_to_all, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ).bind(
+          id,
+          groupId,
+          userId,
+          clientKey,
+          title,
+          bodyText,
+          originalText,
+          finalAudience,
+          sendToAll ? null : audienceCanonical,
+          deadline,
+          sendToAll ? 1 : 0,
+          now,
+        ),
+        ...recipients.map((recipientId) =>
+          env.DB.prepare(
+            `INSERT OR IGNORE INTO notice_deliveries (
+              notice_id, group_id, user_id, audience_label, delivered_at
+            ) VALUES (?, ?, ?, ?, ?)`,
+          ).bind(
+            id,
+            groupId,
+            recipientId,
+            sendToAll ? null : audienceCanonical,
+            now,
+          )
+        ),
+      ];
+      try {
+        await env.DB.batch(statements);
+      } catch (e) {
+        if (isUniqueConstraintError(e)) {
+          const raced = await env.DB.prepare(
+            "SELECT id FROM group_notices WHERE sender_id = ? AND group_id = ? AND client_key = ?",
+          )
+            .bind(userId, groupId, clientKey)
+            .first();
+          if (raced) {
+            const racedId = String((raced as Json).id);
+            const notice = await getGroupNoticeWithCount(env, racedId);
+            return json(
+              {
+                notice,
+                recipient_count: Number(
+                  (notice as Json | null)?.recipient_count ?? 0,
+                ),
+                idempotent: true,
+              },
+              200,
+            );
+          }
+        }
+        throw e;
+      }
+      const notice = await getGroupNoticeWithCount(env, id);
+      return json(
+        { notice, recipient_count: recipients.length, idempotent: false },
+        200,
+      );
+    }
+
+    /* -------------------------------------------------------------- */
+    /*  Delivered group notices (recipient-only inbox sync)          */
+    /* -------------------------------------------------------------- */
+
+    if (path === "/group-notices" && method === "GET") {
+      let userId: string;
+      try {
+        userId = await authenticatedUserId(request, env);
+      } catch (e) {
+        return error(String(e?.message ?? e), 401);
+      }
+      const { results } = await env.DB.prepare(
+        `SELECT n.*, g.name AS group_name, p.username AS sender_username,
+                d.delivered_at, d.audience_label AS delivery_audience_label
+         FROM notice_deliveries d
+         JOIN group_notices n ON n.id = d.notice_id
+         JOIN groups g ON g.id = n.group_id
+         LEFT JOIN profiles p ON p.id = n.sender_id
+         WHERE d.user_id = ?
+         ORDER BY n.created_at DESC`,
+      )
+        .bind(userId)
+        .all();
+      const notices = ((results ?? []) as Json[]).map((row) =>
+        groupNoticeToJson({
+          ...row,
+          audience_label: row.send_to_all ? null : (row.audience_label ?? null),
+        })
+      );
+      return json({ notices }, 200);
+    }
+
+    const groupNoticeMatch = path.match(/^\/group-notices\/([^\/]+)$/);
+    if (groupNoticeMatch && method === "GET") {
+      let userId: string;
+      try {
+        userId = await authenticatedUserId(request, env);
+      } catch (e) {
+        return error(String(e?.message ?? e), 401);
+      }
+      const noticeId = decodeURIComponent(groupNoticeMatch[1]);
+      const row = await env.DB.prepare(
+        `SELECT n.*, g.name AS group_name, p.username AS sender_username,
+                d.delivered_at
+         FROM notice_deliveries d
+         JOIN group_notices n ON n.id = d.notice_id
+         JOIN groups g ON g.id = n.group_id
+         LEFT JOIN profiles p ON p.id = n.sender_id
+         WHERE n.id = ? AND d.user_id = ?`,
+      )
+        .bind(noticeId, userId)
+        .first();
+      if (!row) return error("not found", 404);
+      return json({ notice: groupNoticeToJson(row as Json) }, 200);
+    }
+
     return json({ error: "not found" }, 404);
   },
 } satisfies ExportedHandler<Env>;
@@ -606,6 +1547,7 @@ function profileRowToJson(row: Json): Json {
     roll_number: row.roll_number ?? null,
     erp_number: row.erp_number ?? null,
     role: row.role,
+    nid: row.nid ?? null,
     created_at: row.created_at,
     updated_at: row.updated_at,
   };

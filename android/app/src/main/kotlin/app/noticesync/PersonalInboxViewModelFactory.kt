@@ -9,7 +9,6 @@ import app.noticesync.data.PersonalNoticeRepository
 import app.noticesync.data.ReminderRepository
 import app.noticesync.data.SessionStore
 import app.noticesync.data.TextContentRepository
-import app.noticesync.data.WhatsAppRepository
 
 class PersonalInboxViewModelFactory(
     private val application: Application,
@@ -18,7 +17,7 @@ class PersonalInboxViewModelFactory(
     private val textRepository: TextContentRepository,
     private val personalNoticeRepository: PersonalNoticeRepository,
     private val reminderRepository: ReminderRepository,
-    private val whatsAppRepository: WhatsAppRepository,
+    private val noticeSyncer: GroupNoticeSyncer,
     private val sessionStore: SessionStore,
 ) : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
@@ -31,7 +30,7 @@ class PersonalInboxViewModelFactory(
                 textRepository = textRepository,
                 personalNoticeRepository = personalNoticeRepository,
                 reminderRepository = reminderRepository,
-                whatsAppRepository = whatsAppRepository,
+                groupNoticeSyncer = noticeSyncer,
                 sessionStore = sessionStore,
             ) as T
         }

@@ -15,6 +15,13 @@ val apiBaseUrl: String = localProperties.getProperty("API_BASE_URL", "")
 val supabaseUrl: String = localProperties.getProperty("SUPABASE_URL", "")
 val supabaseAnonKey: String = localProperties.getProperty("SUPABASE_ANON_KEY", "")
 
+// Release signing material stays outside Git and is supplied per build via
+// Gradle properties, e.g. -PNOTICESYNC_RELEASE_STORE_FILE=/path/noticesync.p12
+val releaseStorePath: String? = providers.gradleProperty("NOTICESYNC_RELEASE_STORE_FILE").orNull
+val releaseStorePassword: String? = providers.gradleProperty("NOTICESYNC_RELEASE_STORE_PASSWORD").orNull
+val releaseKeyAlias: String? = providers.gradleProperty("NOTICESYNC_RELEASE_KEY_ALIAS").orNull
+val releaseKeyPassword: String? = providers.gradleProperty("NOTICESYNC_RELEASE_KEY_PASSWORD").orNull
+
 android {
     namespace = "app.noticesync"
     compileSdk = 34
@@ -23,8 +30,8 @@ android {
         applicationId = "app.noticesync"
         minSdk = 24
         targetSdk = 34
-        versionCode = 5
-        versionName = "0.4.1"
+        versionCode = 6
+        versionName = "0.5.0-beta.1"
 
         // Configurable API base URL / Supabase config from local.properties
         // (machine-specific, kept out of Git).
@@ -32,9 +39,26 @@ android {
         buildConfigField("String", "SUPABASE_URL", "\"$supabaseUrl\"")
         buildConfigField("String", "SUPABASE_ANON_KEY", "\"$supabaseAnonKey\"")
 
+        signingConfigs {
+            if (!releaseStorePath.isNullOrBlank() &&
+                !releaseStorePassword.isNullOrBlank() &&
+                !releaseKeyAlias.isNullOrBlank()
+            ) {
+                create("release") {
+                    storeFile = file(releaseStorePath)
+                    storePassword = releaseStorePassword
+                    keyAlias = releaseKeyAlias
+                    keyPassword = releaseKeyPassword ?: releaseStorePassword
+                }
+            }
+        }
+
         buildTypes {
             getByName("debug") {
                 applicationIdSuffix = ".debug"
+            }
+            getByName("release") {
+                signingConfigs.findByName("release")?.let { signingConfig = it }
             }
         }
     }

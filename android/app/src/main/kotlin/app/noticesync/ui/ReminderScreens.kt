@@ -254,9 +254,7 @@ fun ReminderSettingsScreen(
             ) {
                 CircularProgressIndicator()
             }
-            return@Scaffold
-        }
-
+        } else {
         var customMinutes by remember { mutableStateOf("") }
         var customError by remember { mutableStateOf<String?>(null) }
 
@@ -461,6 +459,7 @@ fun ReminderSettingsScreen(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        }
         }
     }
 }

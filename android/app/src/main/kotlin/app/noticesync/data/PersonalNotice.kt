@@ -10,6 +10,7 @@ enum class PersonalNoticeSource(val label: String) {
     TEXT("Pasted text"),
     MANUAL("Created"),
     WHATSAPP("WhatsApp"),
+    GROUP("Group"),
 }
 
 /** The user's saved class identity used to judge notice relevance. */

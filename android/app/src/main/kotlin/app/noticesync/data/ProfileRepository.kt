@@ -115,6 +115,7 @@ class ProfileRepository(
             rollNumber = optStringNull(json, "roll_number"),
             erpNumber = optStringNull(json, "erp_number"),
             role = json.optString("role", "student"),
+            nid = json.optString("nid", ""),
             canPublish = json.optBoolean("can_publish", false),
             publishTargets = optPublishTargets(json),
         )
@@ -155,6 +156,8 @@ data class Profile(
     val rollNumber: String?,
     val erpNumber: String?,
     val role: String,
+    /** Permanent public Notice ID generated on the server. */
+    val nid: String,
     /** Whether the caller is a class rep permitted to publish notices. */
     val canPublish: Boolean,
     /** Class/section targets the caller may publish to (server-managed). */

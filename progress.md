@@ -491,3 +491,68 @@ The app uses Supabase **only for Auth**. No custom Supabase Postgres tables, Pos
 
 ### Next step
 - On CMF with a second phone, send a notice to an enabled test group and another to an OFF group. Confirm only the enabled notice appears and both refresh controls leave the count unchanged.
+
+## 2026-12-17 · Signed Android 0.4.0 release APK
+
+### Changes made
+- Moved ten obsolete 8×8 ic_launcher and ic_launcher_round placeholder PNGs from android/app/src/main/res/mipmap-{mdpi,hdpi,xhdpi,xxhdpi,xxxhdpi} to ignored android/app/build/obsolete after AAPT failed to compile them. Manifest continues to use notice_icon.
+- Created private signing material outside Git in ~/.noticesync-signing (alias noticesync). Reuse this key for future updates. Aligned and signed android/app/build/outputs/apk/release/NoticeSync-0.4.0.apk and copied the signed file to ~/Downloads.
+
+### Checks run
+- :app:assembleRelease and :app:testReleaseUnitTest passed, 37 tests passed. apksigner verified v2/v3, zipalign -c -P 16 4 passed. Package app.noticesync, version 0.4.0 (4), min SDK 24. Downloads copy SHA-256 matches 2c396c5aafba677265691633b6754a487a4be70fa55d52e8b94d3784b630003c.
+- Release device install and launch unverified. No GitHub upload.
+
+### Next step
+- Smoke-test the signed release on CMF as app.noticesync alongside app.noticesync.debug before publishing the APK.
+
+## Root README
+- Added README.md with the NoticeSync logo, published v0.4.0 download, student walkthrough, storage and notification limits, Android build steps and local Worker setup.
+- Checked all 10 local paths and Markdown whitespace. GitHub rendering and fresh-clone setup are unverified. No app code changed for this documentation task.
+- Next step is to preview README.md on GitHub when publishing the documentation.
+
+## Play Protect appeal and 0.4.1 consent update
+- Submitted the public v0.4.0 APK to VirusTotal with user authorization. The upload matched SHA-256 2c396c5aafba677265691633b6754a487a4be70fa55d52e8b94d3784b630003c. Google Play Protect appeal for that exact package and hash was submitted once. Google confirmed "Your email has been sent" and states decisions are final with no response. Unblocking and VirusTotal final results are unverified.
+- Added android/app/src/main/assets/PRIVACY.md and ui/Privacy.kt. SettingsScreen.kt exposes the offline policy. WhatsAppAutoImportScreen.kt now discloses background processing before opening access settings and requires agreement to enable the master switch. NoticeSyncDatabase.kt migration 6→7 pauses existing opt-ins without erasing chat selections. android/app/build.gradle.kts bumps the local build to 0.4.1 (5).
+- Release assembly, 37 release unit tests, git diff --check, isolated SQLite opt-in reset, APK policy comparison, zipalign and v2/v3 verification passed. Same certificate as 0.4.0. Signed Downloads/NoticeSync-0.4.1.apk SHA-256 080717d04b07400e05a0c1ac0d053553751247a0ed4261c072cc917742ba8d34. No new release published.
+- Next step: test a 0.4.0 → 0.4.1 upgrade on a test device, verify decline and consent paths, then check Play Protect against the original download. Live Room migration and device UI unverified.
+
+## 2026-12-18 · GitHub release 0.4.1
+- Fast-forwarded to the identical README already on GitHub, updated download, privacy and consent instructions, and pushed the matching Android changes and policy in e850496. Published v0.4.1 as Latest.
+- Verified remote main and tag point to e850496. GitHub release asset SHA-256 matches the signed local APK. Confirmed bundled PRIVACY.md matches the committed file and git diff --check passed. Device upgrade and Play Protect outcome remain unverified.
+- Next step: test the v0.4.0 to v0.4.1 consent migration on a test device.
+
+## 2026-12-18 · NID + Groups + targeted delivery (in progress)
+
+### Milestone 1 — Worker + D1 migration complete
+- Added additive migration `api/migrations/0004_nid_groups_delivery.sql`: `profiles.nid` (unique partial index), `nid_registry` (reservation forever), `groups`, `group_members`, `group_labels` (case-insensitive unique per group), `group_notices` (unique sender/group/client_key for idempotent Send), `notice_deliveries` (recipient-only, primary key notice_id+user_id).
+- `api/src/index.ts`: NID allocation/reservation on server with collision retry; NID immutable across username changes, existing profiles repaired on GET /me, preserves case-insensitive username uniqueness (409 on conflict); all group routes with Worker-enforced membership/admin permissions; labels CRUD; targeted Send resolves recipients from trusted `group_members`, requires explicit configured label or explicit `send_to_all: true`; `GET /group-notices(/:id)` recipient-only sync endpoints.
+- Added `api/test/groups-integration.test.mjs` (local wrangler dev + local JWKS + throwaway local D1; no remote changes). Ran: **77 checks passed, 0 failed** (NID issue/immutability/uniqueness/reservation, add by @username/NID, labels, promotion, non-admin 403s, targeted send, send-to-all, replay idempotency, recipient-only fetch, validation).
+- Next: Android implementation (pause WhatsApp, NID copy in Profile, Groups page + Send flow, Room sync + alerts). Remote D1 migration and deployment intentionally NOT run.
+
+### Milestone 2 — Android integration complete (builds + unit tests pass)
+
+#### Changes made
+- `android/.../MainActivity.kt`: removed WhatsApp auto-import ViewModel/factory wiring; constructed `GroupsRepository` + `GroupNoticeSyncer`; schedules/cancels WorkManager `GroupNoticeSyncWorker` periodic (15 min) + one-time sync on auth state; passes `GroupsViewModel` into `NoticeSyncApp`.
+- `android/.../ui/NoticeSyncApp.kt`: removed WhatsApp routes/imports; added Groups screen route from inbox top bar; resets Groups state on sign-out/pending notice; calls `groupsViewModel.useProfile(profile)` and foreground `inboxViewModel.syncGroupNotices()` when authenticated/profile ready; inbox refresh now uses `inboxViewModel::syncGroupNotices`.
+- `android/.../PersonalInboxViewModel.kt` + `PersonalInboxViewModelFactory.kt`: injected `GroupNoticeSyncer`, added `syncGroupNotices()` returning status text.
+- `android/.../GroupsViewModel.kt`: `GroupSendUiState.preview()` computes proposed audience from configured labels/aliases only (ambiguity/unmatched → no label, no widening), explicit label override, explicit Send to all; recipient counts; stable clientKey per draft with new content resetting key and draft edits preserving it; send success refreshes groups and triggers self inbox sync.
+- `android/.../GroupNoticeSync.kt`: recipient-only inbox pull, mapper (saved as `PersonalNoticeSource.GROUP`, `sourceName=groupName`, `FOR_YOU`, `reviewDecision=FOR_ME`, normalized deadline), Room transaction with `group_inbox_state` idempotency, notification-inbox entry + deadline reminders + high-importance group-notices phone alert (tap opens notice detail), WorkManager periodic/one-time worker.
+- `android/.../data/GroupAudienceResolver.kt`, `GroupModels.kt`, `GroupsRepository.kt`, `GroupInboxDao.kt`, `NoticeSyncDatabase.kt` (Room v7→v8 additive migration creating `group_inbox_state` and zeroing `whatsapp_settings.autoImportEnabled` / `whatsapp_chats.enabled` while preserving notices), `PersonalNotice.kt` (`GROUP` source), `ProfileRepository.kt` (`Profile.nid`).
+- `android/.../ui/GroupsScreen.kt`, `SendNoticeDialog.kt`: joined groups + role, create group, admin menu Add member / Members / Audience labels, add by exact @username or NID with optional label, assign labels, promote existing members to admin; Send popup with Import PDF / Paste paragraph / Create notice / Edit notice, preview title/summary/deadline/audience, resolver feedback, label selection, explicit Send to all checkbox, recipient count, send states.
+- `android/.../ui/ProfileScreen.kt`: Notice ID (NID) card with Copy; `PersonalInboxScreen.kt`: group source-name badge on group-delivered notices + Groups top-bar entry, public paste/edit dialogs reused by Send popup; `SettingsScreen.kt`: removed WhatsApp Auto-sync entry; `AndroidManifest.xml` + `src/debug/AndroidManifest.xml`: WhatsApp listener and debug test receiver disabled; `WhatsAppNotificationListener.kt`: listener/engine no-op (paused) so previously enabled accounts never import in background.
+- Added Android unit tests: `GroupAudienceResolverTest.kt` (9), `GroupSendPreviewTest.kt` (6), `GroupNoticeMapperTest.kt` (3).
+- Working tree has uncommitted changes; no commit/push, no remote D1 migration or deployment performed.
+
+#### Checks run
+- Worker integration test: `cd api && node test/groups-integration.test.mjs` → **77 checks passed, 0 failed** (local wrangler dev + local JWKS + throwaway local D1; no remote changes).
+- Android: `JAVA_HOME=~/.noticesync-jdk/Contents/Home ANDROID_HOME=~/Library/Android/sdk ./gradlew :app:testDebugUnitTest :app:assembleDebug` → **BUILD SUCCESSFUL**; **55 unit tests, 0 failed, 0 errors, 0 skipped** (AudienceMatcher 13, GroupAudienceResolver 9, GroupSendPreview 6, GroupNoticeMapper 3, NoticePdfParser 10, ReminderPolicy 7, WhatsAppRules 7). Debug APK built: `android/app/build/outputs/apk/debug/app-debug.apk` (68 MB).
+- Checked merged debug manifest: `WhatsAppNotificationListener` and `DebugWhatsAppTestReceiver` both have `android:enabled="false"`.
+
+#### Unverified / prerequisites
+- End-to-end Android device verification not run in this environment: no signed-in session/backend credentials configured in `android/local.properties`, no device acceptance run for admin/matching/nonmatching flows, add-by-username/NID, promotion, targeted Send, Send-to-all, non-admin rejection, replay without duplicates, group badge + For you, or alert vs inbox-refresh separation.
+- Room 7→8 migration SQL not exercised on a real device DB in this session (unverified).
+- Instant push alert while app is force-stopped/killed is **unverified** and requires an FCM push provider: a Firebase project + `google-services.json` + FCM SDK in the Android app, plus server FCM credentials/token registration in the Worker (currently not present). Implemented pull fallback: foreground sync on launch/auth/profile/refresh and WorkManager periodic (15 min min interval) + one-time sync when authenticated; new-notice phone alert is posted on successful sync (including foreground/WorkManager) when notification permission is granted.
+- Remote D1 migration `api/migrations/0004_nid_groups_delivery.sql` and Worker deployment intentionally left for Earth to apply/deploy.
+
+#### Next step
+- Earth: apply `api/migrations/0004_nid_groups_delivery.sql` to remote D1 and deploy the Worker; fill `android/local.properties` (`API_BASE_URL`, `SUPABASE_URL`, `SUPABASE_ANON_KEY`), build/install the debug APK, and run the device acceptance flows listed above. For instant killed-app notifications, configure Firebase/FCM (project + `google-services.json`/SDK + Worker FCM credentials/token registration) as a follow-up.

@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/MonkyeDLuffy/NoticeSync/releases/download/v0.4.1/NoticeSync-0.4.1.apk"><strong>Download APK · v0.4.1</strong></a>
+  <a href="https://github.com/MonkyeDLuffy/NoticeSync/releases/download/v0.5.0-beta.1/NoticeSync-0.5.0-beta.1.apk"><strong>Download APK · v0.5.0-beta.1</strong></a>
   &nbsp; · &nbsp;
   <a href="https://github.com/MonkyeDLuffy/NoticeSync/releases/latest">Latest release</a>
   &nbsp; · &nbsp;
@@ -48,20 +48,15 @@ By default, NoticeSync schedules alerts **1 day**, **5 hours** and **30 minutes*
 
 Allow phone notifications for alerts outside the app. If exact alarms are unavailable, Android may deliver alerts later than scheduled.
 
-## WhatsApp auto-import
+## Groups (beta)
 
-**Upgrading to v0.4.1?** Auto-import pauses after the update. Your saved notices and chat choices stay on your phone. Review the disclosure and tap **Agree and turn on** to resume.
+Group admins can create a group, add students by their exact `@username` or permanent **Notice ID (NID)** from Profile, configure audience labels, and send a notice to a label or explicitly to everyone in the group.
 
-This feature is optional. You can always share or paste a message manually.
+Notices delivered to you sync into **My notices** when the app opens, when you refresh, and periodically via Android background refresh. They appear as **For you** with the group name. Instant push while the app is closed is not available yet. Group notices and memberships are stored by the Cloudflare Worker in D1; personal inbox imports stay on your phone.
 
-1. Open **Settings → WhatsApp Auto-import** and grant Android notification access.
-2. Turn on auto-import and confirm the consent prompt. Chats appear as WhatsApp or WhatsApp Business notifications arrive.
-3. Search for a group or individual chat and switch it on. **New chats start off.**
-4. Pull down in **My notices** or tap **Refresh** to rescan active notifications. Repeated scans skip messages already imported.
+## Sharing into NoticeSync
 
-Android grants notification access across apps. NoticeSync filters for WhatsApp notifications and imports notice-like messages only from enabled chats. It keeps identifying information for detected chats so you can choose them later. It does not save message bodies from disabled chats.
-
-**Missing a message?** Refresh can only check notifications Android still exposes. It cannot retrieve full chat history, cleared notifications or hidden message text. Share or paste the original message instead.
+WhatsApp auto-import has been removed in v0.5.0-beta.1. Previously imported notices, reminders and local chat history remain on the phone, and manual sharing is still available: use Android **Share → NoticeSync** with a PDF, screenshot/image or plain text, or open **My notices** to import a PDF, paste text or create a notice yourself. NoticeSync no longer requests Android notification access.
 
 ## Where your data lives
 
@@ -69,12 +64,13 @@ Read the [NoticeSync privacy policy](android/app/src/main/assets/PRIVACY.md) onl
 
 | Data | Storage and processing |
 | --- | --- |
-| Personal notices, extracted text, chat preferences and reminders | Room database on this phone, separated by signed-in account |
+| Personal notices, extracted text, local source history and reminders | Room database on this phone, separated by signed-in account |
+| Group memberships, audience labels and delivered group notices | Cloudflare Worker and D1 |
 | PDF extraction, image recognition and audience matching | On device with PDFBox-Android, ML Kit and Kotlin rules |
 | Sign-in and account sessions | Supabase Auth |
 | Student profile | Cloudflare Worker and D1 |
 
-Personal imports stay out of the shared notice feed. **Signing in on another phone won't restore your local inbox.** Clearing app data or uninstalling the app can remove saved notices and reminders.
+Personal inbox imports are not uploaded to the shared notice service. **Signing in on another phone won't restore your local personal inbox.** Clearing app data or uninstalling the app can remove saved notices and reminders.
 
 ## Build from source
 
@@ -132,9 +128,8 @@ Check `GET /health` at the URL Wrangler prints. For phone testing, configure an 
 
 ## Explore the code
 
-- [Compose screens](android/app/src/main/kotlin/app/noticesync/ui/) — inbox, profile, deadline picker and settings
-- [Android data layer](android/app/src/main/kotlin/app/noticesync/data/) — local storage, OCR, parsing and reminder rules
-- [WhatsApp listener](android/app/src/main/kotlin/app/noticesync/WhatsAppNotificationListener.kt) — notification filtering and duplicate detection
-- [Unit tests](android/app/src/test/kotlin/app/noticesync/data/) — audience matching, parsing, reminders and WhatsApp rules
+- [Compose screens](android/app/src/main/kotlin/app/noticesync/ui/) — inbox, groups, profile, deadline picker and settings
+- [Android data layer](android/app/src/main/kotlin/app/noticesync/data/) — local storage, OCR, parsing, group sync and reminder rules
+- [Unit tests](android/app/src/test/kotlin/app/noticesync/) — audience matching, parsing, reminders and group delivery rules
 
 The repository also includes class-representative publishing and shared-feed code. The default student experience opens **My notices**.
