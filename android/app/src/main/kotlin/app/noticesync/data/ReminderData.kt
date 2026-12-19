@@ -62,13 +62,15 @@ data class ReminderScheduleEntity(
         Index(value = ["userId"]),
         Index(value = ["userId", "read"]),
         Index(value = ["userId", "createdAt"]),
-        Index(value = ["noticeId"], unique = true),
+        Index(value = ["userId", "noticeId", "triggerKey"], unique = true),
     ],
 )
 data class NotificationInboxEntryEntity(
     @PrimaryKey val id: String,
     val userId: String,
     val noticeId: String,
+    /** Identifies the immediate new-notice entry vs. one countdown trigger time. */
+    val triggerKey: String = "new",
     val title: String,
     /** ISO-8601 UTC due time of the source notice, or null. */
     val dueIso: String?,
@@ -87,6 +89,7 @@ data class NotificationInboxEntry(
     val reminderAt: Long,
     val read: Boolean,
     val createdAt: Long,
+    val triggerKey: String = "new",
 )
 
 fun ReminderSettingsEntity.toModel(): ReminderSettings =
@@ -116,6 +119,7 @@ fun NotificationInboxEntryEntity.toModel(): NotificationInboxEntry = Notificatio
     reminderAt = reminderAt,
     read = read,
     createdAt = createdAt,
+    triggerKey = triggerKey,
 )
 
 /** Default offsets: 1 day, 5 hours, 30 minutes before due (all enabled). */

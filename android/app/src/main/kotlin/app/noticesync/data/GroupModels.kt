@@ -50,6 +50,8 @@ data class ReceivedGroupNotice(
     val sendToAll: Boolean,
     val createdAt: String,
     val deliveredAt: String?,
+    /** Admin-set reminder offsets in minutes before the deadline. */
+    val reminderOffsets: List<Long> = emptyList(),
 )
 
 data class GroupNoticeRequest(
@@ -61,6 +63,8 @@ data class GroupNoticeRequest(
     val audienceLabel: String?,
     val deadline: String?,
     val sendToAll: Boolean,
+    /** Admin-set reminder offsets in minutes before the deadline. */
+    val reminderOffsets: List<Long> = emptyList(),
 )
 
 data class GroupNoticeSendResult(
@@ -84,6 +88,8 @@ data class GroupHistoryEntry(
     val sendToAll: Boolean,
     val createdAt: String,
     val recipientCount: Int,
+    /** Admin-set reminder offsets in minutes before the deadline. */
+    val reminderOffsets: List<Long> = emptyList(),
 ) {
     val audienceDisplay: String
         get() = when {

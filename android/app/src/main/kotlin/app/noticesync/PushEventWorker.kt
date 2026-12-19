@@ -23,6 +23,7 @@ import app.noticesync.data.PersonalNoticeRepository
 import app.noticesync.data.PushEventStateEntity
 import app.noticesync.data.ReminderRepository
 import app.noticesync.data.SessionStore
+import app.noticesync.data.toModel
 import java.util.concurrent.TimeUnit
 
 /**
@@ -122,7 +123,6 @@ class PushEventWorker(
                     now = System.currentTimeMillis(),
                 )
                 var insertedNotice = false
-                var duplicateEvent = false
                 database.withTransaction {
                     val eventRow = database.groupInboxDao().insertPushEventIfNew(
                         PushEventStateEntity(
@@ -135,7 +135,6 @@ class PushEventWorker(
                         ),
                     )
                     if (eventRow == -1L) {
-                        duplicateEvent = true
                         return@withTransaction
                     }
                     val inboxRow = database.groupInboxDao().insertIfNew(
@@ -148,9 +147,20 @@ class PushEventWorker(
                     if (inboxRow != -1L) {
                         personalNoticeRepository.save(local)
                         insertedNotice = true
+                    } else {
+                        val existing = database.personalNoticeDao()
+                            .getById(serverNotice.id, userId)
+                        if (existing != null &&
+                            existing.toModel().adminReminderOffsets != local.adminReminderOffsets
+                        ) {
+                            personalNoticeRepository.save(
+                                existing.toModel().copy(
+                                    adminReminderOffsets = local.adminReminderOffsets,
+                                ),
+                            )
+                        }
                     }
                 }
-                if (duplicateEvent) return Result.success()
                 if (insertedNotice) {
                     try {
                         reminderRepository.addInboxEntry(local, now)
@@ -158,15 +168,17 @@ class PushEventWorker(
                         // Notice itself is saved; inbox entry failure must not duplicate it.
                     }
                     try {
-                        reminderRepository.scheduleNoticeReminders(local)
-                    } catch (_: Exception) {
-                        // Reminder scheduling is best-effort after durable inbox save.
-                    }
-                    try {
                         GroupNoticeNotifier.notify(appContext, local)
                     } catch (_: Exception) {
                         // Notification permission/channel issue must not break inbox sync.
                     }
+                }
+                try {
+                    // Reconcile merged personal + admin offsets without duplicating
+                    // alarms or touching the immediate new-notice alert.
+                    reminderRepository.reconcile(userId)
+                } catch (_: Exception) {
+                    // Reminder scheduling is best-effort after durable inbox save.
                 }
                 return Result.success()
             }

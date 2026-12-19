@@ -20,7 +20,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         GroupInboxStateEntity::class,
         PushEventStateEntity::class,
     ],
-    version = 10,
+    version = 11,
     exportSchema = false,
 )
 abstract class NoticeSyncDatabase : RoomDatabase() {
@@ -142,7 +142,11 @@ abstract class NoticeSyncDatabase : RoomDatabase() {
                     NoticeSyncDatabase::class.java,
                     "noticesync-inbox.db",
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10)
+                    .addMigrations(
+                        MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5,
+                        MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9,
+                        MIGRATION_9_10, MIGRATION_10_11,
+                    )
                     .build().also { instance = it }
             }
         }
@@ -271,6 +275,28 @@ private val MIGRATION_9_10 = object : Migration(9, 10) {
         )
         db.execSQL(
             "ALTER TABLE `profile_context` ADD COLUMN `groupValue` TEXT",
+        )
+    }
+}
+
+/**
+ * Adds admin-set reminder offsets to local notices and allows one inbox entry
+ * per notice trigger time (while preserving the separate immediate new-notice
+ * entry). Additive and backward compatible: existing notices keep an empty
+ * admin reminder list and existing inbox entries migrate as the `new` entry.
+ */
+private val MIGRATION_10_11 = object : Migration(10, 11) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "ALTER TABLE `personal_notices` ADD COLUMN `adminReminderOffsets` TEXT NOT NULL DEFAULT ''",
+        )
+        db.execSQL(
+            "ALTER TABLE `notification_inbox` ADD COLUMN `triggerKey` TEXT NOT NULL DEFAULT 'new'",
+        )
+        db.execSQL("DROP INDEX IF EXISTS `index_notification_inbox_noticeId`")
+        db.execSQL(
+            "CREATE UNIQUE INDEX IF NOT EXISTS `index_notification_inbox_userId_noticeId_triggerKey` " +
+                "ON `notification_inbox` (`userId`, `noticeId`, `triggerKey`)",
         )
     }
 }

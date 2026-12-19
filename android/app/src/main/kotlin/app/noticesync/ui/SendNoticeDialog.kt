@@ -19,6 +19,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -27,12 +28,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import app.noticesync.GroupSendUiState
 import app.noticesync.GroupsViewModel
 import app.noticesync.NoticeDateHelper
+import app.noticesync.data.formatReminderOffset
+import app.noticesync.data.formatReminderOffsets
 import app.noticesync.preview
 
 /**
@@ -54,6 +58,7 @@ fun SendNoticeDialog(
     var showCreateEditor by remember { mutableStateOf(false) }
     var showEditEditor by remember { mutableStateOf(false) }
     var showOriginalText by remember(state.clientKey) { mutableStateOf(false) }
+    var showCustomReminder by remember(state.clientKey) { mutableStateOf(false) }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -188,6 +193,15 @@ fun SendNoticeDialog(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.primary,
                             )
+                            if (state.reminderOffsets.isNotEmpty()) {
+                                Text(
+                                    text = "Admin reminders · " +
+                                        formatReminderOffsets(state.reminderOffsets) +
+                                        " before due",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
                             Text(
                                 text = if (state.sendToAll) {
                                     "Audience · All group members (Send to all)"
@@ -332,6 +346,80 @@ fun SendNoticeDialog(
                         }
                     }
 
+                    HorizontalDivider()
+                    Text("Reminders", style = MaterialTheme.typography.labelLarge)
+                    if (state.deadlineIso == null) {
+                        Text(
+                            text = state.deadlineClearedReason
+                                ?: "Add a confirmed deadline and time to set optional admin reminders.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (state.deadlineClearedReason != null) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        )
+                    } else {
+                        Text(
+                            text = "Optional countdown alerts attached to this notice. Students' own enabled reminders are merged with these.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            val quick = listOf(30L to "30 min before", 60L to "1 hour before")
+                            quick.forEach { (minutes, label) ->
+                                val selected = state.reminderOffsets.contains(minutes)
+                                if (selected) {
+                                    GlassButton(
+                                        onClick = { viewModel.removeSendReminderOffset(minutes) },
+                                        modifier = Modifier.weight(1f),
+                                        enabled = controlsEnabled,
+                                    ) { Text("$label ✓") }
+                                } else {
+                                    GlassOutline(
+                                        onClick = { viewModel.toggleSendReminderOffset(minutes) },
+                                        modifier = Modifier.weight(1f),
+                                        enabled = controlsEnabled,
+                                    ) { Text(label) }
+                                }
+                            }
+                        }
+                        if (state.reminderOffsets.isEmpty()) {
+                            Text(
+                                text = "No admin reminders selected.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        } else {
+                            Text("Selected timings", style = MaterialTheme.typography.labelMedium)
+                            state.reminderOffsets.sortedDescending().forEach { minutes ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = "${formatReminderOffset(minutes)} before due",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                    )
+                                    GlassTextButton(
+                                        onClick = { viewModel.removeSendReminderOffset(minutes) },
+                                        enabled = controlsEnabled,
+                                    ) { Text("Remove") }
+                                }
+                            }
+                        }
+                        GlassOutline(
+                            onClick = { showCustomReminder = true },
+                            enabled = controlsEnabled,
+                        ) { Text("Add custom reminder") }
+                    }
+
+                    HorizontalDivider()
+
                     val recipientCount = preview.recipientCount
                     Text(
                         text = "Recipients · $recipientCount of ${state.members.size} member" +
@@ -447,4 +535,57 @@ fun SendNoticeDialog(
         )
     }
 
+    if (showCustomReminder && state.deadlineIso != null) {
+        Dialog(onDismissRequest = { showCustomReminder = false }) {
+            var duration by remember { mutableStateOf("") }
+            var unit by remember { mutableStateOf("Minutes") }
+            var error by remember { mutableStateOf<String?>(null) }
+            DialogCard {
+                Column(
+                    modifier = Modifier
+                        .verticalScroll(rememberScrollState())
+                        .padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text("Add custom reminder", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        text = "Choose how long before the deadline students should be reminded.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = duration,
+                        onValueChange = {
+                            duration = it.filter(Char::isDigit).take(8)
+                            error = null
+                        },
+                        label = { Text("Duration") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    )
+                    Choice("Unit", unit, listOf("Minutes", "Hours", "Days")) {
+                        unit = it
+                        error = null
+                    }
+                    error?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    }
+                    GlassButton(onClick = {
+                        val minutes = (duration.toLongOrNull() ?: 0L) * when (unit) {
+                            "Days" -> 1440L
+                            "Hours" -> 60L
+                            else -> 1L
+                        }
+                        when {
+                            minutes <= 0L -> error = "Enter a positive duration"
+                            !viewModel.addSendReminderOffset(minutes) ->
+                                error = "This reminder already exists"
+                            else -> showCustomReminder = false
+                        }
+                    }) { Text("Add reminder") }
+                    GlassTextButton(onClick = { showCustomReminder = false }) { Text("Cancel") }
+                }
+            }
+        }
+    }
 }

@@ -9,7 +9,6 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import java.util.UUID
 
 /**
  * Local-only reminder and notification-inbox logic, scoped by signed-in user id.
@@ -77,7 +76,11 @@ class ReminderRepository(
 
         val settings = getOrDefaultSettings(userId)
         if (!isEligible(notice, settings)) return
-        val triggers = ReminderPolicy.futureTriggers(notice.deadlineIso, settings.offsets)
+        val triggers = ReminderPolicy.futureTriggers(
+            dueIso = notice.deadlineIso,
+            personalOffsets = settings.offsets,
+            adminOffsets = notice.adminReminderOffsets,
+        )
         if (triggers.isEmpty()) return
 
         val schedules = triggers.map { trigger ->
@@ -156,13 +159,22 @@ class ReminderRepository(
     suspend fun getUnreadCount(userId: String): Int =
         dao.getUnreadInbox(userId).size
 
-    /** Creates (or refreshes) an inbox entry when a reminder is delivered. */
-    suspend fun addInboxEntry(notice: PersonalNotice, reminderAt: Long) = withContext(Dispatchers.Default) {
-        val existing = dao.getInboxEntryByNotice(notice.userId, notice.id)
+    /**
+     * Creates (or refreshes) one inbox entry for the given trigger key. The
+     * immediate new-notice entry uses `new`; each countdown reminder uses its
+     * trigger time so different triggers each keep their own entry.
+     */
+    suspend fun addInboxEntry(
+        notice: PersonalNotice,
+        reminderAt: Long,
+        triggerKey: String = "new",
+    ) = withContext(Dispatchers.Default) {
+        val existing = dao.getInboxEntryByTrigger(notice.userId, notice.id, triggerKey)
         val entry = NotificationInboxEntryEntity(
-            id = existing?.id ?: UUID.randomUUID().toString(),
+            id = existing?.id ?: "${notice.userId}:${notice.id}:$triggerKey",
             userId = notice.userId,
             noticeId = notice.id,
+            triggerKey = triggerKey,
             title = notice.title,
             dueIso = notice.deadlineIso,
             reminderAt = reminderAt,
@@ -176,10 +188,9 @@ class ReminderRepository(
         dao.markInboxEntryRead(entryId, userId)
     }
 
-    /** Marks only the inbox entry belonging to [noticeId] for [userId] as read. */
+    /** Marks all inbox entries for the notice as read (tapped reminder alert). */
     suspend fun markInboxEntryReadForNotice(userId: String, noticeId: String) = withContext(Dispatchers.Default) {
-        val entry = dao.getInboxEntryByNotice(userId, noticeId) ?: return@withContext
-        dao.markInboxEntryRead(entry.id, userId)
+        dao.markInboxEntriesReadForNotice(userId, noticeId)
     }
 
     suspend fun markAllInboxRead(userId: String) = withContext(Dispatchers.Default) {

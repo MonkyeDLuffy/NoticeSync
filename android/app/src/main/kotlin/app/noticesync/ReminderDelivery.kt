@@ -16,6 +16,7 @@ import app.noticesync.data.PersonalNoticeRepository
 import app.noticesync.data.ReminderPolicy
 import app.noticesync.data.ReminderRepository
 import app.noticesync.data.SessionStore
+import app.noticesync.data.formatReminderOffset
 import app.noticesync.data.toModel
 
 /** Delivers a reminder notification and records an in-app inbox entry. */
@@ -64,8 +65,12 @@ object ReminderDelivery {
         val expectedTrigger = notice?.let {
             ReminderPolicy.expectedTrigger(it.deadlineIso, offsetMinutes)
         }
+        val activeOffset = notice != null &&
+            ReminderPolicy.mergedOffsets(settings.offsets, notice.adminReminderOffsets)
+                .contains(offsetMinutes)
         val eligible = notice != null &&
             ReminderPolicy.shouldRemind(notice, settings) &&
+            activeOffset &&
             expectedTrigger != null &&
             expectedTrigger == schedule.triggerAt &&
             System.currentTimeMillis() + 15_000L >= schedule.triggerAt
@@ -81,8 +86,18 @@ object ReminderDelivery {
         }
 
         val now = System.currentTimeMillis()
-        postNotificationIfPermitted(appContext, notice, offsetMinutes, now)
-        repository.addInboxEntry(notice, now)
+        postNotificationIfPermitted(
+            appContext,
+            notice,
+            offsetMinutes,
+            now,
+            schedule.triggerAt,
+        )
+        repository.addInboxEntry(
+            notice = notice,
+            reminderAt = now,
+            triggerKey = "reminder:${schedule.triggerAt}",
+        )
     }
 
     private fun canPostNotifications(context: Context): Boolean {
@@ -101,10 +116,11 @@ object ReminderDelivery {
         notice: PersonalNotice,
         offsetMinutes: Long,
         firedAt: Long,
+        triggerAt: Long,
     ) {
         // Reminders still land in the in-app inbox when phone alerts are disabled.
         if (!canPostNotifications(context)) return
-        postNotification(context, notice, offsetMinutes, firedAt)
+        postNotification(context, notice, offsetMinutes, firedAt, triggerAt)
     }
 
     private fun postNotification(
@@ -112,15 +128,12 @@ object ReminderDelivery {
         notice: PersonalNotice,
         offsetMinutes: Long,
         firedAt: Long,
+        triggerAt: Long,
     ) {
         ReminderChannel.ensure(context)
         val manager = NotificationManagerCompat.from(context)
 
-        val offsetLabel = when {
-            offsetMinutes >= 60 * 24 -> "${offsetMinutes / 60 / 24} day(s) before due"
-            offsetMinutes >= 60 -> "${offsetMinutes / 60} hour(s) before due"
-            else -> "$offsetMinutes minute(s) before due"
-        }
+        val offsetLabel = formatReminderOffset(offsetMinutes)
 
         val dueText = notice.deadlineIso?.let {
             NoticeDateHelper.formatIsoToLocal(it)
@@ -140,7 +153,7 @@ object ReminderDelivery {
         val notification = NotificationCompat.Builder(context, ReminderChannel.CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setContentTitle(notice.title)
-            .setContentText("$offsetLabel — due $dueText")
+            .setContentText("$offsetLabel before due — due $dueText")
             .setSubText("NoticeSync deadline reminder")
             .setContentIntent(contentIntent)
             .setAutoCancel(true)
@@ -149,7 +162,11 @@ object ReminderDelivery {
             .setWhen(firedAt)
             .build()
 
-        val notificationId = (NOTIFICATION_ID_BASE + (notice.id.hashCode() and 0x7fffffff)) % 1000000
+        // Distinct ids per notice + trigger so later trigger times on the same
+        // notice each alert instead of updating the first notification silently.
+        val notificationKey = "${notice.id}:$offsetMinutes:$triggerAt"
+        val notificationId =
+            (NOTIFICATION_ID_BASE + (notificationKey.hashCode() and 0x7fffffff)) % 1000000
         manager.notify(notificationId, notification)
     }
 }

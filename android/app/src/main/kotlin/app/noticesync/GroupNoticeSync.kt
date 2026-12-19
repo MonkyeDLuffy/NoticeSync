@@ -34,6 +34,8 @@ import app.noticesync.data.ReceivedGroupNotice
 import app.noticesync.data.ReminderRepository
 import app.noticesync.data.ReviewDecision
 import app.noticesync.data.SessionStore
+import app.noticesync.data.normalizeReminderOffsetMinutes
+import app.noticesync.data.toModel
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -70,6 +72,7 @@ object GroupNoticeMapper {
             sourceName = groupName,
             createdAt = createdMillis,
             updatedAt = now,
+            adminReminderOffsets = normalizeReminderOffsetMinutes(notice.reminderOffsets),
         )
     }
 }
@@ -203,6 +206,19 @@ class GroupNoticeSyncer(
                 if (rowId != -1L) {
                     personalNoticeRepository.save(local)
                     inserted = true
+                } else {
+                    // Refresh admin reminder offsets on an already-synced notice
+                    // without duplicating the notice, immediate alert, or inbox entry.
+                    val existing = database.personalNoticeDao().getById(serverNotice.id, userId)
+                    if (existing != null &&
+                        existing.toModel().adminReminderOffsets != local.adminReminderOffsets
+                    ) {
+                        personalNoticeRepository.save(
+                            existing.toModel().copy(
+                                adminReminderOffsets = local.adminReminderOffsets,
+                            ),
+                        )
+                    }
                 }
             }
             if (inserted) {
@@ -214,16 +230,19 @@ class GroupNoticeSyncer(
                     Log.w(TAG, "Could not add inbox entry for ${local.id}", e)
                 }
                 try {
-                    reminderRepository.scheduleNoticeReminders(local)
-                } catch (e: Exception) {
-                    // Reminder scheduling is best-effort after durable inbox save.
-                    Log.w(TAG, "Could not schedule reminders for ${local.id}", e)
-                }
-                try {
                     GroupNoticeNotifier.notify(appContext, local)
                 } catch (_: Exception) {
                     // Notification permission/channel issue must not break inbox sync.
                 }
+            }
+        }
+        // Reconcile after every successful sync (including replays) so merged
+        // personal + admin offsets stay deduplicated and match current settings.
+        if (notices.isNotEmpty()) {
+            try {
+                reminderRepository.reconcile(userId)
+            } catch (e: Exception) {
+                Log.w(TAG, "Could not reconcile reminders after sync", e)
             }
         }
         GroupNoticeSyncOutcome(newCount = newCount, totalReceived = notices.size)

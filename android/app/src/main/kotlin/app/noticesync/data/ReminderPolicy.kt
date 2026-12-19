@@ -1,10 +1,25 @@
 package app.noticesync.data
 
 import app.noticesync.NoticeDateHelper
-import java.util.concurrent.TimeUnit
 
 /** Pure reminder rules shared by scheduling, reconciliation, and delivery. */
 object ReminderPolicy {
+
+    /**
+     * Merges enabled personal offsets with admin-set offsets (always implied
+     * enabled; the student's global Reminders switch still governs scheduling).
+     * Duplicate minutes collapse so a trigger present in both lists maps to one
+     * alarm and one inbox entry.
+     */
+    fun mergedOffsets(
+        personalOffsets: List<ReminderOffset>,
+        adminOffsets: List<Long>,
+    ): List<Long> = normalizeReminderOffsetMinutes(
+        (
+            personalOffsets.asSequence().filter { it.enabled }.map { it.minutes } +
+                adminOffsets.asSequence()
+            ).toList(),
+    )
 
     /**
      * Future trigger times for a notice given its due time and the user's
@@ -15,16 +30,29 @@ object ReminderPolicy {
         dueIso: String?,
         offsets: List<ReminderOffset>,
         now: Long = System.currentTimeMillis(),
+    ): List<ReminderSchedule> = futureTriggers(dueIso, offsets, emptyList(), now)
+
+    /**
+     * Future trigger times merging enabled personal offsets with admin-set
+     * offsets. Deduplicated by trigger time so one due time produces at most one
+     * schedule per distinct offset.
+     */
+    fun futureTriggers(
+        dueIso: String?,
+        personalOffsets: List<ReminderOffset>,
+        adminOffsets: List<Long>,
+        now: Long = System.currentTimeMillis(),
     ): List<ReminderSchedule> {
         if (dueIso.isNullOrBlank()) return emptyList()
         val due = NoticeDateHelper.parseIsoUtc(dueIso)?.time ?: return emptyList()
-        return offsets
+        return mergedOffsets(personalOffsets, adminOffsets)
             .asSequence()
-            .filter { it.enabled && it.minutes > 0 }
-            .mapNotNull { offset ->
-                val triggerAt = due - TimeUnit.MINUTES.toMillis(offset.minutes)
-                if (triggerAt > now) ReminderSchedule(offset.minutes, triggerAt) else null
+            .mapNotNull { minutes ->
+                val triggerAt = safeTriggerAt(due, minutes) ?: return@mapNotNull null
+                ReminderSchedule(minutes, triggerAt)
             }
+            .filter { it.triggerAt > now }
+            .distinctBy { it.triggerAt }
             .sortedBy { it.triggerAt }
             .toList()
     }
@@ -33,7 +61,16 @@ object ReminderPolicy {
     fun expectedTrigger(dueIso: String?, offsetMinutes: Long): Long? {
         if (dueIso.isNullOrBlank() || offsetMinutes <= 0) return null
         val due = NoticeDateHelper.parseIsoUtc(dueIso)?.time ?: return null
-        return due - TimeUnit.MINUTES.toMillis(offsetMinutes)
+        return safeTriggerAt(due, offsetMinutes)
+    }
+
+    private const val MILLIS_PER_MINUTE = 60_000L
+
+    private fun safeTriggerAt(dueMillis: Long, offsetMinutes: Long): Long? {
+        if (offsetMinutes <= 0 || offsetMinutes > Long.MAX_VALUE / MILLIS_PER_MINUTE) {
+            return null
+        }
+        return dueMillis - offsetMinutes * MILLIS_PER_MINUTE
     }
 
     /**

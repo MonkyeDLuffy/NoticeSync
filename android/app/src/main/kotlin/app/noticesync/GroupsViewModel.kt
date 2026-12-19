@@ -28,6 +28,7 @@ import app.noticesync.data.QrImage
 import app.noticesync.data.QrImageStore
 import app.noticesync.data.SessionStore
 import app.noticesync.data.TextContentRepository
+import app.noticesync.data.normalizeReminderOffsetMinutes
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -64,6 +65,10 @@ data class GroupSendUiState(
     val sending: Boolean = false,
     val sendError: String? = null,
     val hasDraft: Boolean = false,
+    /** Admin-selected reminder offsets in minutes before the confirmed deadline. */
+    val reminderOffsets: List<Long> = emptyList(),
+    /** Shown when clearing the deadline also removed chosen reminder times. */
+    val deadlineClearedReason: String? = null,
 )
 
 data class GroupSendPreview(
@@ -1297,6 +1302,8 @@ class GroupsViewModel(
                 sending = false,
                 sendError = null,
                 hasDraft = true,
+                reminderOffsets = emptyList(),
+                deadlineClearedReason = null,
             )
         }
     }
@@ -1327,6 +1334,8 @@ class GroupsViewModel(
             importMessage = null,
             reviewFlags = emptyList(),
             hasDraft = true,
+            reminderOffsets = emptyList(),
+            deadlineClearedReason = null,
         )
     }
 
@@ -1342,6 +1351,15 @@ class GroupsViewModel(
         val cleanBody = body.trim()
         if (cleanTitle.isBlank() || cleanBody.isBlank()) return
         val normalizedDeadline = deadlineIso?.let { NoticeDateHelper.normalizeToIsoUtc(it) }
+        val nextOffsets = if (normalizedDeadline == null) emptyList() else current.reminderOffsets
+        val clearedReason = when {
+            normalizedDeadline != null -> null
+            current.reminderOffsets.isNotEmpty() ->
+                "Deadline cleared — reminder times were removed. Add a deadline to set reminders again."
+            current.deadlineIso != null ->
+                "Deadline cleared — add a deadline to set reminder times."
+            else -> current.deadlineClearedReason
+        }
         _sendState.value = current.copy(
             title = cleanTitle,
             body = cleanBody,
@@ -1352,7 +1370,50 @@ class GroupsViewModel(
             sendToAll = false,
             sendError = null,
             importError = null,
+            reminderOffsets = nextOffsets,
+            deadlineClearedReason = clearedReason,
         )
+    }
+
+    /** Toggle one of the quick 30 min / 1 hour admin reminder choices. */
+    fun toggleSendReminderOffset(minutes: Long) {
+        if (minutes <= 0) return
+        _sendState.update { state ->
+            val s = state ?: return@update null
+            if (s.deadlineIso == null) return@update s
+            val next = if (s.reminderOffsets.contains(minutes)) {
+                s.reminderOffsets - minutes
+            } else {
+                (s.reminderOffsets + minutes).distinct().sorted()
+            }
+            s.copy(reminderOffsets = next, sendError = null)
+        }
+    }
+
+    /** Adds a positive custom admin offset; rejects duplicates and missing deadline. */
+    fun addSendReminderOffset(minutes: Long): Boolean {
+        if (minutes <= 0) return false
+        val state = _sendState.value ?: return false
+        if (state.deadlineIso == null) return false
+        if (state.reminderOffsets.contains(minutes)) return false
+        _sendState.update {
+            it?.takeIf { s -> s.clientKey == state.clientKey }?.let { s ->
+                s.copy(
+                    reminderOffsets = (s.reminderOffsets + minutes).distinct().sorted(),
+                    sendError = null,
+                )
+            }
+        }
+        return true
+    }
+
+    fun removeSendReminderOffset(minutes: Long) {
+        _sendState.update {
+            it?.copy(
+                reminderOffsets = it.reminderOffsets.filterNot { value -> value == minutes },
+                sendError = null,
+            )
+        }
     }
 
     fun selectSendLabel(label: String?) {
@@ -1416,6 +1477,10 @@ class GroupsViewModel(
             audienceLabel = if (state.sendToAll) null else preview.effectiveLabel,
             deadline = state.deadlineIso?.let { NoticeDateHelper.normalizeToIsoUtc(it) },
             sendToAll = state.sendToAll,
+            reminderOffsets = state.deadlineIso
+                ?.let { NoticeDateHelper.normalizeToIsoUtc(it) }
+                ?.let { normalizeReminderOffsetMinutes(state.reminderOffsets) }
+                .orEmpty(),
         )
         val clientKey = state.clientKey
         _sendState.update { it?.copy(sending = true, sendError = null) }

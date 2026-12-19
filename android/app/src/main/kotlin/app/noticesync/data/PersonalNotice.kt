@@ -81,6 +81,8 @@ data class PersonalNoticeEntity(
     val updatedAt: Long,
     /** Newline-separated import review notes; empty when none. */
     val reviewFlags: String = "",
+    /** Comma-separated admin-set reminder offsets in minutes; empty when none. */
+    val adminReminderOffsets: String = "",
 )
 
 /** UI-facing personal notice. Never sent to the Worker. */
@@ -102,6 +104,8 @@ data class PersonalNotice(
     val updatedAt: Long,
     /** Import review notes shown in detail/review until resolved or edited. */
     val reviewFlags: List<String> = emptyList(),
+    /** Admin-set countdown offsets in minutes from the source group notice. */
+    val adminReminderOffsets: List<Long> = emptyList(),
 )
 
 fun encodeReviewFlags(flags: List<String>): String = flags
@@ -145,6 +149,7 @@ fun PersonalNoticeEntity.toModel(): PersonalNotice = PersonalNotice(
     createdAt = createdAt,
     updatedAt = updatedAt,
     reviewFlags = decodeReviewFlags(reviewFlags),
+    adminReminderOffsets = decodeReminderOffsetMinutes(adminReminderOffsets),
 )
 
 fun PersonalNotice.toEntity(): PersonalNoticeEntity = PersonalNoticeEntity(
@@ -162,4 +167,5 @@ fun PersonalNotice.toEntity(): PersonalNoticeEntity = PersonalNoticeEntity(
     createdAt = createdAt,
     updatedAt = updatedAt,
     reviewFlags = encodeReviewFlags(reviewFlags),
+    adminReminderOffsets = encodeReminderOffsetMinutes(adminReminderOffsets),
 )

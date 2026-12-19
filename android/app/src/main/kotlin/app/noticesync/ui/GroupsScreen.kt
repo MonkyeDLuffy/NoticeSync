@@ -76,6 +76,7 @@ import app.noticesync.data.GroupLabel
 import app.noticesync.data.GroupMember
 import app.noticesync.data.GroupSummary
 import app.noticesync.data.QrImageStore
+import app.noticesync.data.formatReminderOffsets
 
 private enum class ManageMode { ADD_MEMBER, MEMBERS, LABELS }
 
@@ -1598,6 +1599,13 @@ private fun HistoryRow(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.primary,
         )
+        if (entry.reminderOffsets.isNotEmpty()) {
+            Text(
+                text = "Reminders: ${formatReminderOffsets(entry.reminderOffsets)} before due",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 }
 
@@ -1688,6 +1696,13 @@ private fun HistoryDetailDialog(
                                 text = "Deadline: ${NoticeDateHelper.formatIsoToLocal(deadline) ?: deadline}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        if (notice.reminderOffsets.isNotEmpty()) {
+                            Text(
+                                text = "Admin reminders: ${formatReminderOffsets(notice.reminderOffsets)} before due",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary,
                             )
                         }
                         HorizontalDivider()

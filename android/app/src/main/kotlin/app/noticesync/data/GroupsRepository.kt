@@ -190,6 +190,13 @@ class GroupsRepository(
             if (request.audienceLabel != null) put("audience_label", request.audienceLabel)
             if (request.deadline != null) put("deadline", request.deadline)
                 else put("deadline", JSONObject.NULL)
+            put("reminder_offsets", JSONArray().apply {
+                request.reminderOffsets
+                    .filter { it > 0 }
+                    .distinct()
+                    .sorted()
+                    .forEach { put(it) }
+            })
             put("send_to_all", request.sendToAll)
         }
         return when (val r = call("POST", "/groups/${enc(groupId)}/notices", token, body)) {
@@ -387,6 +394,7 @@ class GroupsRepository(
         sendToAll = json.optBoolean("send_to_all", false),
         createdAt = json.optString("created_at", ""),
         recipientCount = json.optInt("recipient_count", 0),
+        reminderOffsets = parseReminderOffsets(json),
     )
 
     private fun parseGroupSummary(json: JSONObject): GroupSummary = GroupSummary(
@@ -464,7 +472,21 @@ class GroupsRepository(
         sendToAll = json.optBoolean("send_to_all", false),
         createdAt = json.optString("created_at", ""),
         deliveredAt = optStringNull(json, "delivered_at"),
+        reminderOffsets = parseReminderOffsets(json),
     )
+
+    private fun parseReminderOffsets(json: JSONObject): List<Long> {
+        val arr = json.optJSONArray("reminder_offsets") ?: return emptyList()
+        val values = mutableListOf<Long>()
+        for (i in 0 until arr.length()) {
+            val raw = arr.opt(i)
+            if (raw is Number) {
+                val minutes = raw.toLong()
+                if (minutes > 0) values += minutes
+            }
+        }
+        return normalizeReminderOffsetMinutes(values)
+    }
 
     private fun optStringNull(json: JSONObject, name: String): String? {
         if (!json.has(name) || json.isNull(name)) return null

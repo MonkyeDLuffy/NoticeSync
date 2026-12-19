@@ -1138,6 +1138,177 @@ async function main() {
     "Event is still persisted with no_token when the recipient has no registered device",
   );
 
+  console.log("\nAdmin reminder offsets");
+  // Older notices without reminder offsets keep returning an empty list.
+  r = await req("GET", `/group-notices/${allNoticeId}`, adminToken);
+  check(
+    r.status === 200 &&
+      Array.isArray(r.data?.notice?.reminder_offsets) &&
+      r.data.notice.reminder_offsets.length === 0,
+    "Older notice without admin reminders returns empty reminder_offsets",
+    JSON.stringify(r.data?.notice?.reminder_offsets),
+  );
+  r = await req("GET", `/groups/${groupId}/history/${allNoticeId}`, adminToken);
+  check(
+    r.status === 200 &&
+      Array.isArray(r.data?.notice?.reminder_offsets) &&
+      r.data.notice.reminder_offsets.length === 0,
+    "Admin history for an older notice returns empty reminder_offsets",
+    JSON.stringify(r.data?.notice?.reminder_offsets),
+  );
+
+  // Isolated group so reminder sends do not disturb earlier counts.
+  r = await req("POST", "/groups", adminToken, { name: "Reminder Group" });
+  const reminderGroupId = r.data?.group?.id;
+  check(r.status === 200 && !!reminderGroupId, "Reminder test group created");
+  const reminderPayload = {
+    client_key: "remind-send-1",
+    title: "Reminder exam",
+    body: "Exam on 26 Dec.",
+    deadline: "2026-12-26T10:00:00.000Z",
+    reminder_offsets: [60, 30, 60],
+    send_to_all: true,
+  };
+  r = await req("POST", `/groups/${reminderGroupId}/notices`, adminToken, reminderPayload);
+  const reminderNoticeId = r.data?.notice?.id;
+  check(
+    r.status === 200 &&
+      r.data.idempotent === false &&
+      r.data.recipient_count === 1 &&
+      !!reminderNoticeId,
+    "Admin sends notice with duplicate unsorted reminder offsets",
+    JSON.stringify(r.data),
+  );
+  check(
+    JSON.stringify(r.data?.notice?.reminder_offsets) === JSON.stringify([30, 60]),
+    "Worker returns deduplicated, ascending positive reminder offsets",
+    JSON.stringify(r.data?.notice?.reminder_offsets),
+  );
+  const storedReminderRow = db
+    .prepare("SELECT reminder_offsets FROM group_notices WHERE id = ?")
+    .get(reminderNoticeId);
+  check(
+    storedReminderRow?.reminder_offsets === "[30,60]",
+    "D1 stores normalized reminder_offsets JSON",
+    JSON.stringify(storedReminderRow),
+  );
+
+  // Authorized recipient feed/detail and admin history surfaces.
+  r = await req("GET", "/group-notices", adminToken);
+  const reminderFeedNotice = (r.data?.notices ?? []).find((n) => n.id === reminderNoticeId);
+  check(
+    r.status === 200 &&
+      JSON.stringify(reminderFeedNotice?.reminder_offsets) === JSON.stringify([30, 60]),
+    "Recipient feed returns admin reminder_offsets",
+    JSON.stringify(reminderFeedNotice?.reminder_offsets),
+  );
+  r = await req("GET", `/group-notices/${reminderNoticeId}`, adminToken);
+  check(
+    r.status === 200 &&
+      JSON.stringify(r.data?.notice?.reminder_offsets) === JSON.stringify([30, 60]),
+    "Recipient detail returns admin reminder_offsets",
+    JSON.stringify(r.data?.notice?.reminder_offsets),
+  );
+  r = await req("GET", `/group-notices/${reminderNoticeId}`, bobToken);
+  check(r.status === 404, "Non-recipient cannot fetch a notice's reminder offsets");
+  r = await req("GET", `/groups/${reminderGroupId}/history`, adminToken);
+  const reminderHistoryEntry = (r.data?.notices ?? []).find((n) => n.id === reminderNoticeId);
+  check(
+    r.status === 200 &&
+      JSON.stringify(reminderHistoryEntry?.reminder_offsets) === JSON.stringify([30, 60]),
+    "Admin history list returns reminder_offsets",
+    JSON.stringify(r.data),
+  );
+  r = await req("GET", `/groups/${reminderGroupId}/history/${reminderNoticeId}`, adminToken);
+  check(
+    r.status === 200 &&
+      JSON.stringify(r.data?.notice?.reminder_offsets) === JSON.stringify([30, 60]),
+    "Admin history detail returns reminder_offsets",
+    JSON.stringify(r.data?.notice?.reminder_offsets),
+  );
+
+  // Retry with the same client_key returns the original stored offsets, not
+  // the changed payload, and creates no duplicate delivery.
+  r = await req("POST", `/groups/${reminderGroupId}/notices`, adminToken, {
+    ...reminderPayload,
+    reminder_offsets: [5],
+  });
+  check(
+    r.status === 200 &&
+      r.data.idempotent === true &&
+      r.data.notice.id === reminderNoticeId &&
+      JSON.stringify(r.data.notice.reminder_offsets) === JSON.stringify([30, 60]),
+    "Send replay returns the original stored reminder offsets",
+    JSON.stringify(r.data),
+  );
+  check(
+    db.prepare("SELECT COUNT(*) AS c FROM notice_deliveries WHERE notice_id = ?").get(reminderNoticeId).c === 1,
+    "Reminder send replay creates no extra deliveries",
+  );
+  check(
+    db.prepare("SELECT reminder_offsets FROM group_notices WHERE id = ?").get(reminderNoticeId)?.reminder_offsets === "[30,60]",
+    "Reminder send replay leaves stored offsets unchanged",
+  );
+
+  // Empty/absent offsets on a deadline-less send remain backward compatible.
+  r = await req("POST", `/groups/${reminderGroupId}/notices`, adminToken, {
+    client_key: "remind-none-1",
+    title: "No deadline",
+    body: "Body",
+    send_to_all: true,
+  });
+  check(
+    r.status === 200 &&
+      Array.isArray(r.data?.notice?.reminder_offsets) &&
+      r.data.notice.reminder_offsets.length === 0,
+    "Send without reminder_offsets defaults to an empty list",
+    JSON.stringify(r.data),
+  );
+  r = await req("POST", `/groups/${reminderGroupId}/notices`, adminToken, {
+    client_key: "remind-empty-1",
+    title: "Explicit empty reminders",
+    body: "Body",
+    reminder_offsets: [],
+    deadline: null,
+    send_to_all: true,
+  });
+  check(
+    r.status === 200 &&
+      Array.isArray(r.data?.notice?.reminder_offsets) &&
+      r.data.notice.reminder_offsets.length === 0,
+    "Explicit empty reminder_offsets without a deadline is accepted",
+    JSON.stringify(r.data),
+  );
+
+  const reminderNoticeCountBeforeInvalid = db
+    .prepare("SELECT COUNT(*) AS c FROM group_notices WHERE group_id = ?")
+    .get(reminderGroupId).c;
+  const invalidReminderCases = [
+    ["zero offset", { reminder_offsets: [0], deadline: "2026-12-26T10:00:00.000Z" }],
+    ["negative offset", { reminder_offsets: [-30], deadline: "2026-12-26T10:00:00.000Z" }],
+    ["fractional offset", { reminder_offsets: [30.5], deadline: "2026-12-26T10:00:00.000Z" }],
+    ["string offset", { reminder_offsets: ["30"], deadline: "2026-12-26T10:00:00.000Z" }],
+    ["non-array offsets", { reminder_offsets: "30", deadline: "2026-12-26T10:00:00.000Z" }],
+    ["boolean offset", { reminder_offsets: [true], deadline: "2026-12-26T10:00:00.000Z" }],
+    ["offsets without deadline", { reminder_offsets: [30] }],
+  ];
+  for (const [label, extra] of invalidReminderCases) {
+    r = await req("POST", `/groups/${reminderGroupId}/notices`, adminToken, {
+      client_key: `remind-invalid-${label}`,
+      title: "Invalid reminder",
+      body: "Body",
+      send_to_all: true,
+      ...extra,
+    });
+    check(r.status === 400, `Rejects ${label} reminder offsets (400)`, JSON.stringify(r));
+  }
+  const reminderNoticeCountAfterInvalid = db
+    .prepare("SELECT COUNT(*) AS c FROM group_notices WHERE group_id = ?")
+    .get(reminderGroupId).c;
+  check(
+    reminderNoticeCountAfterInvalid === reminderNoticeCountBeforeInvalid,
+    "Invalid reminder sends create no notice rows",
+  );
 
   // Unauthenticated checks.
   r = await req("GET", "/groups", null);
@@ -1149,5 +1320,35 @@ async function main() {
   if (failures.length) {
     for (const f of failures) console.log(`  FAILED: ${f}`);
     process.exitCode = 1;
+  }
+}
+
+async function waitForHealth() {
+  const deadline = Date.now() + 30000;
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(base + "/health");
+      if (res.ok) return await res.json();
+    } catch {
+      // not ready yet
+    }
+    await new Promise((r) => setTimeout(r, 300));
+  }
+  return null;
+}
+
+try {
+  await main();
+} catch (e) {
+  console.error("Test harness error:", e);
+  process.exitCode = 1;
+} finally {
+  if (worker) worker.kill("SIGTERM");
+  if (jwksServer) jwksServer.close();
+  if (fcmServer) fcmServer.close();
+  try {
+    rmSync(persistDir, { recursive: true, force: true });
+  } catch {
+    // ignore cleanup
   }
 }

@@ -115,4 +115,107 @@ class ReminderPolicyTest {
         assertEquals(dueMs - 5 * 60_000L, ReminderPolicy.expectedTrigger(due, 5))
         assertEquals(null, ReminderPolicy.expectedTrigger(null, 5))
     }
+
+    @Test
+    fun `merged offsets combine enabled personal offsets with admin offsets and dedupe`() {
+        val personal = listOf(
+            ReminderOffset(1, 1440, enabled = true),
+            ReminderOffset(2, 30, enabled = true),
+            ReminderOffset(3, 300, enabled = false),
+            ReminderOffset(4, 60, enabled = true),
+        )
+        val merged = ReminderPolicy.mergedOffsets(
+            personalOffsets = personal,
+            adminOffsets = listOf(60, 30, 15, 0, -5, 30),
+        )
+        assertEquals(listOf(15L, 30L, 60L, 1440L), merged)
+    }
+
+    @Test
+    fun `admin one hour and thirty minutes merge with student day and thirty minutes into three triggers`() {
+        val due = "2026-12-17T15:00:00Z"
+        val dueMs = app.noticesync.NoticeDateHelper.parseIsoUtc(due)!!.time
+        val now = dueMs - 2 * 24 * 60 * 60_000L
+        val personal = listOf(
+            ReminderOffset(1, 1440, enabled = true),
+            ReminderOffset(2, 30, enabled = true),
+        )
+        val triggers = ReminderPolicy.futureTriggers(
+            dueIso = due,
+            personalOffsets = personal,
+            adminOffsets = listOf(60, 30),
+            now = now,
+        )
+        assertEquals(listOf(1440L, 60L, 30L), triggers.map { it.offsetMinutes })
+        assertEquals(
+            listOf(
+                dueMs - 1440 * 60_000L,
+                dueMs - 60 * 60_000L,
+                dueMs - 30 * 60_000L,
+            ),
+            triggers.map { it.triggerAt },
+        )
+        assertEquals(3, triggers.map { it.triggerAt }.distinct().size)
+    }
+
+    @Test
+    fun `past admin offsets are skipped while future admin offsets remain`() {
+        val due = "2026-12-17T15:00:00Z"
+        val dueMs = app.noticesync.NoticeDateHelper.parseIsoUtc(due)!!.time
+        val now = dueMs - 45 * 60_000L
+        val triggers = ReminderPolicy.futureTriggers(
+            dueIso = due,
+            personalOffsets = listOf(ReminderOffset(1, 1440, enabled = true)),
+            adminOffsets = listOf(60, 30),
+            now = now,
+        )
+        assertEquals(listOf(30L), triggers.map { it.offsetMinutes })
+        assertEquals(dueMs - 30 * 60_000L, triggers.single().triggerAt)
+    }
+
+    @Test
+    fun `admin offsets respect reminders off and notice eligibility`() {
+        val withAdmin = notice().copy(adminReminderOffsets = listOf(30, 60))
+        assertTrue(ReminderPolicy.shouldRemind(withAdmin, settings()))
+        assertFalse(ReminderPolicy.shouldRemind(withAdmin, settings(enabled = false)))
+        assertFalse(
+            ReminderPolicy.shouldRemind(
+                withAdmin.copy(relevance = NoticeRelevance.NOT_YOURS),
+                settings(),
+            ),
+        )
+        assertFalse(
+            ReminderPolicy.shouldRemind(
+                withAdmin.copy(relevance = NoticeRelevance.NEEDS_REVIEW),
+                settings(includeNeedsReview = false),
+            ),
+        )
+        assertTrue(
+            ReminderPolicy.shouldRemind(
+                withAdmin.copy(relevance = NoticeRelevance.NEEDS_REVIEW),
+                settings(includeNeedsReview = true),
+            ),
+        )
+    }
+
+    @Test
+    fun `missing deadline yields no triggers even with admin offsets`() {
+        assertTrue(ReminderPolicy.futureTriggers(null, DEFAULT_OFFSETS, listOf(30), 0L).isEmpty())
+        assertTrue(ReminderPolicy.futureTriggers("", emptyList(), listOf(30), 0L).isEmpty())
+        assertEquals(null, ReminderPolicy.expectedTrigger(null, 30))
+    }
+
+    @Test
+    fun `huge admin offsets do not overflow trigger arithmetic`() {
+        val due = "2026-12-17T15:00:00Z"
+        assertEquals(null, ReminderPolicy.expectedTrigger(due, Long.MAX_VALUE))
+        assertTrue(
+            ReminderPolicy.futureTriggers(
+                dueIso = due,
+                personalOffsets = emptyList(),
+                adminOffsets = listOf(Long.MAX_VALUE, 30),
+                now = 0L,
+            ).all { it.offsetMinutes == 30L },
+        )
+    }
 }

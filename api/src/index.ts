@@ -377,6 +377,28 @@ async function groupDetailJson(
   };
 }
 
+function parseStoredReminderOffsets(raw: unknown): number[] {
+  if (typeof raw !== "string" || !raw.trim()) return [];
+  try {
+    return normalizeReminderOffsetsInput(JSON.parse(raw)) ?? [];
+  } catch {
+    return [];
+  }
+}
+
+/** Strict validation for admin-sent offsets: array of positive integer minutes. */
+function normalizeReminderOffsetsInput(raw: unknown): number[] | null {
+  if (!Array.isArray(raw)) return null;
+  const seen = new Set<number>();
+  for (const item of raw) {
+    if (typeof item !== "number" || !Number.isInteger(item) || item <= 0) {
+      return null;
+    }
+    seen.add(item);
+  }
+  return [...seen].sort((a, b) => a - b);
+}
+
 function groupNoticeToJson(row: Json, recipientCount?: number): Json {
   const out: Json = {
     id: row.id,
@@ -390,6 +412,7 @@ function groupNoticeToJson(row: Json, recipientCount?: number): Json {
     intended_audience: row.intended_audience ?? "",
     audience_label: row.audience_label ?? null,
     deadline: row.deadline ?? null,
+    reminder_offsets: parseStoredReminderOffsets(row.reminder_offsets),
     send_to_all: Boolean(row.send_to_all),
     created_at: row.created_at,
     delivered_at: row.delivered_at ?? null,
@@ -2012,7 +2035,7 @@ export default {
       const { results } = await env.DB.prepare(
         `SELECT n.id, n.group_id, g.name AS group_name, n.sender_id,
                 p.username AS sender_username, n.title, n.intended_audience,
-                n.audience_label, n.deadline, n.send_to_all,
+                n.audience_label, n.deadline, n.reminder_offsets, n.send_to_all,
                 n.created_at, n.recipient_count
          FROM group_notices n
          JOIN groups g ON g.id = n.group_id
@@ -2034,6 +2057,7 @@ export default {
           intended_audience: row.intended_audience ?? "",
           audience_label: sendToAll ? null : (row.audience_label ?? null),
           deadline: row.deadline ?? null,
+          reminder_offsets: parseStoredReminderOffsets(row.reminder_offsets),
           send_to_all: sendToAll,
           created_at: row.created_at,
           recipient_count: Number(row.recipient_count ?? 0),
@@ -2123,6 +2147,7 @@ export default {
       let originalText: string | null = null;
       let deadline: string | null = null;
       let intendedAudience = "";
+      let reminderOffsets: number[] = [];
       try {
         title = requireField(body, "title").trim();
         bodyText = requireField(body, "body").trim();
@@ -2137,6 +2162,22 @@ export default {
         }
         if ("intended_audience" in body && body.intended_audience != null) {
           intendedAudience = String(body.intended_audience).trim();
+        }
+        if (
+          "reminder_offsets" in body &&
+          body.reminder_offsets !== undefined &&
+          body.reminder_offsets !== null
+        ) {
+          const normalized = normalizeReminderOffsetsInput(body.reminder_offsets);
+          if (normalized === null) {
+            throw new Error(
+              "reminder_offsets must be an array of positive integer minutes",
+            );
+          }
+          reminderOffsets = normalized;
+        }
+        if (reminderOffsets.length > 0 && !deadline) {
+          throw new Error("reminder_offsets require a deadline");
         }
       } catch (e) {
         return error(String(e?.message ?? e), 400);
@@ -2207,9 +2248,9 @@ export default {
         env.DB.prepare(
           `INSERT INTO group_notices (
             id, group_id, sender_id, client_key, title, body, original_text,
-            intended_audience, audience_label, deadline, send_to_all,
-            recipient_count, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            intended_audience, audience_label, deadline, reminder_offsets,
+            send_to_all, recipient_count, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         ).bind(
           id,
           groupId,
@@ -2221,6 +2262,7 @@ export default {
           finalAudience,
           sendToAll ? null : audienceCanonical,
           deadline,
+          JSON.stringify(reminderOffsets),
           sendToAll ? 1 : 0,
           recipients.length,
           now,

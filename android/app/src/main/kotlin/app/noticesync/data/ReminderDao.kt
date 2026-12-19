@@ -94,11 +94,24 @@ interface ReminderDao {
     )
     suspend fun getInboxEntryByNotice(userId: String, noticeId: String): NotificationInboxEntryEntity?
 
+    @Query(
+        "SELECT * FROM notification_inbox WHERE userId = :userId AND noticeId = :noticeId " +
+            "AND triggerKey = :triggerKey LIMIT 1"
+    )
+    suspend fun getInboxEntryByTrigger(
+        userId: String,
+        noticeId: String,
+        triggerKey: String,
+    ): NotificationInboxEntryEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertInboxEntry(entry: NotificationInboxEntryEntity)
 
     @Query("UPDATE notification_inbox SET read = 1 WHERE id = :id AND userId = :userId")
     suspend fun markInboxEntryRead(id: String, userId: String)
+
+    @Query("UPDATE notification_inbox SET read = 1 WHERE userId = :userId AND noticeId = :noticeId")
+    suspend fun markInboxEntriesReadForNotice(userId: String, noticeId: String)
 
     @Query("UPDATE notification_inbox SET read = 1 WHERE userId = :userId")
     suspend fun markAllInboxRead(userId: String)

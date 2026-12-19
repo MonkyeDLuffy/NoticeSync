@@ -472,7 +472,7 @@ class PersonalInboxViewModel(
     fun deleteNotice(notice: PersonalNotice) {
         viewModelScope.launch {
             personalNoticeRepository.delete(notice)
-            reminderRepository.cancelNoticeReminders(notice.userId, notice.id)
+            reminderRepository.reconcile(notice.userId)
             reminderRepository.deleteInboxEntryForNotice(notice.userId, notice.id)
         }
     }
@@ -480,7 +480,7 @@ class PersonalInboxViewModel(
     fun restoreNotice(notice: PersonalNotice) {
         viewModelScope.launch {
             personalNoticeRepository.restore(notice)
-            reminderRepository.scheduleNoticeReminders(notice)
+            reminderRepository.reconcile(notice.userId)
         }
     }
 

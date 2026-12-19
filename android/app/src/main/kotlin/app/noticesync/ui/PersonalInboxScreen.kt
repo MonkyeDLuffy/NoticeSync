@@ -744,6 +744,15 @@ private fun PersonalNoticeDetail(
                     Text("Audience · " + notice.intendedAudience.ifBlank { "Not stated" })
                     Text("Due · " + (NoticeDateHelper.formatIsoToLocal(notice.deadlineIso) ?: "No deadline"),
                         color = MaterialTheme.colorScheme.primary)
+                    if (notice.adminReminderOffsets.isNotEmpty()) {
+                        Text(
+                            text = "Admin reminders · " +
+                                app.noticesync.data.formatReminderOffsets(notice.adminReminderOffsets) +
+                                " before due",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
                     Text("Source · " + (notice.sourceName ?: notice.source.label), style = MaterialTheme.typography.bodySmall)
                     Text("Created · " + NoticeDateHelper.formatLocal(java.util.Date(notice.createdAt)),
                         style = MaterialTheme.typography.bodySmall)
