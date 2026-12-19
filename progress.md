@@ -830,3 +830,19 @@ The app uses Supabase **only for Auth**. No custom Supabase Postgres tables, Pos
 
 ### Next step
 - Earth: (1) provide Supabase admin access — either `composio link supabase` or place a service-role/secret key plus a valid anon/publishable key in a mode-600 temp file (not pasted in chat); (2) choose backup/no-backup; (3) confirm the irreversible reset after the Auth inventory is finalized. Then inventory Auth users, send the final deletion/retention report, and only on explicit confirmation execute the reset in dependency order.
+
+## 2026-12-19 · Git push — Phase 8 + reminder commits pushed to GitHub
+
+### Changes made
+- Split the uncommitted Phase 8 + reminder working tree into two logical, feature-based commits on `main` and pushed to `https://github.com/MonkyeDLuffy/NoticeSync.git` (non-force fast-forward).
+- Commit `c307089` "Add typed academic group separate from class section with source-grounded personal parsing" (25 files): typed Group (Alphabet/Number) separate from section across profiles/onboarding/edit/inbox header/matcher; source-grounded NoticePdfParser with OCR detection, strict deadline/venue confidence flags, review notes, adaptive summary; `recalculatedRelevanceForProfile` preserving manual review decisions; API typed-group validation on PUT /me + reopen on GET /me; Room migration 9->10 (`reviewFlags`, `profile_context` group fields); migration `api/migrations/0007_profile_groups.sql`; unit tests for AcademicGroup/AudienceMatcher/NoticePdfParser sources.
+- Commit `9b8613a` "Add admin-configured countdown reminders to group notices" (24 files): admin reminder offsets on group sends with quick/custom offsets; merged personal+admin trigger scheduling with per-trigger inbox entries and dedupe across sync/push/replay/delete/Undo/reboot; API `reminder_offsets` validation/storage/return; Room migration 10->11 (`adminReminderOffsets`, `notification_inbox.triggerKey`); version bump to 0.5.0-beta.4 (9); unit tests for ReminderPolicy/ReminderData/GroupNotice mapper.
+- Kept secrets, local config, signing keys, APKs, and build outputs out of Git (`android/local.properties`, keystores, `build/`, `*.apk`, `.idea/`, `api/node_modules/` remain untracked/ignored).
+
+### Checks run
+- Android: `:app:testDebugUnitTest` + `:app:assembleDebug` → BUILD SUCCESSFUL for both the feature-A state and the full feature-A+B state.
+- API: `node test/groups-integration.test.mjs` → 208 checks passed, 0 failed (full state).
+- `git diff --check` clean; no credentials/signing/APK files tracked.
+
+### Push result
+- Local `main` HEAD and remote `origin/main` both at `9b8613a`; working tree clean; push was a non-force fast-forward (`ccc3a02..9b8613a`).
