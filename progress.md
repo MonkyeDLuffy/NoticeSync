@@ -687,3 +687,37 @@ The app uses Supabase **only for Auth**. No custom Supabase Postgres tables, Pos
 - Changes made — Published https://github.com/MonkyeDLuffy/NoticeSync/releases/tag/v0.5.0-beta.2 with signed NoticeSync-0.5.0-beta.2.apk and matching source tag at 227ce600028170000b7ac8b8f6e95b1f7953b464. Used a separate Git index for the release snapshot, leaving main and the working index unchanged. Appended progress.md locally.
 - Checks run — Source snapshot diff check passed. GitHub API confirmed prerelease=true, draft=false, one uploaded asset of 65,313,491 bytes and SHA-256 4e8ab3cae2da89d03ea8714c3c609c0cdb468f69d0df569fbab02cb739211e4a matching Downloads before and after publication.
 - Next step — Earth to install beta 2 over beta 1 and check verified Android App Links and QR joins on the phone (unverified).
+
+## 2026-12-19 · Git push — Phase 6 + Phase 7 committed and pushed to GitHub
+
+### Changes made
+- Staged and committed all Phase 6 + Phase 7 work as commit `3ae40d4`
+  ("Phase 6 + Phase 7: FCM push events, admin group history, and QR group invites"),
+  42 files changed, 4908 insertions(+), 83 deletions(-).
+- Included: `api/migrations/0005_admin_history_push.sql` and
+  `api/migrations/0006_group_invites.sql`; Worker `api/src/index.ts` + test
+  updates; Android FCM (`PushTokenManager`, `PushEventWorker`,
+  `NoticeSyncMessagingService`, `NoticeSyncApplication`), group history UI,
+  QR invite flow (`InviteLink`, `QrCodec`, `QrImageStore`, `PendingInviteStore`,
+  `QrScanner`), Invite QR / Join via QR screens; docs `FCM_SETUP.md`,
+  `QR_INVITES.md`; version bumped to `0.5.0-beta.2` (7).
+- Machine-specific/ignored items correctly excluded: `android/local.properties`,
+  keystores, build outputs, APKs, `.idea/`, `api/node_modules/`. No credentials
+  committed (`local.properties.example` only has commented placeholder fields).
+- Pushed `main` to `https://github.com/MonkyeDLuffy/NoticeSync.git`
+  (`git push -u origin main`) → **success**; local `main` now tracks
+  `origin/main` and is up to date; working tree clean.
+
+### Checks run
+- `git status` clean after push; `git log origin/main` shows `3ae40d4` at HEAD,
+  matching local `main`.
+- Build/tests for this code were run earlier in the Phase 6/Phase 7 sessions:
+  Worker integration 159 checks passed (0 failed); Android 70 debug unit tests
+  passed, 0 failed/errors/skips; `:app:assembleDebug` BUILD SUCCESSFUL;
+  `git diff --check` clean. (No re-run in this push session.)
+
+### Next step
+- Earth: install beta 2 over beta 1 on the CMF and verify Android App Links and
+  QR joins on the phone (unverified). Remote D1 migration `0006_group_invites.sql`
+  is already applied at remote; Worker deployed at version `198d42fd-...`; live
+  FCM acceptance, two-device measurement, and release publishing remain pending.
