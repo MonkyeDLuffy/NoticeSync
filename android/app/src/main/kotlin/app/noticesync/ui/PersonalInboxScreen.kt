@@ -112,17 +112,14 @@ fun PersonalInboxScreen(
     }
 
     var detailId by remember { mutableStateOf<String?>(null) }
-    // A notice tapped from the notification/inbox opens its detail here once
-    // the user's Room list has loaded. If it was deleted, safely clear it.
-    LaunchedEffect(openNoticeId, loaded) {
-        if (loaded == null) return@LaunchedEffect
+    LaunchedEffect(openNoticeId) {
         val target = openNoticeId ?: return@LaunchedEffect
-        if (notices.any { it.id == target }) {
+        if (viewModel.hasNotice(target)) {
             detailId = target
-            onOpenNoticeHandled()
         } else {
+            detailId = null
+            snackbarHostState.showSnackbar("This notice is no longer available")
             onOpenNoticeHandled()
-            scope.launch { snackbarHostState.showSnackbar("This notice is no longer available") }
         }
     }
     var showPasteDialog by remember { mutableStateOf(false) }
@@ -242,6 +239,10 @@ fun PersonalInboxScreen(
         snackbarHost = { SnackbarHost(hostState = snackbarHostState, modifier = Modifier.padding(bottom = 94.dp)) },
     ) { innerPadding ->
         if (detail != null) {
+            // Acknowledge only after the observed Room list renders the target.
+            if (detail.id == openNoticeId) {
+                LaunchedEffect(openNoticeId) { onOpenNoticeHandled() }
+            }
             PersonalNoticeDetail(
                 notice = detail,
                 onSave = { title, body, audience, deadline ->

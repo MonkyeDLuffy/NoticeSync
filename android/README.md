@@ -160,6 +160,57 @@ Not yet verified end-to-end:
   exercised with `am start` and the debug `FileProvider`.
 - OCR itself is not implemented; scanned PDFs intentionally remain unsupported.
 
+## Groups, admin history, and optional FCM push
+
+- Group admins see **History** beside **Send** on each admin group card. The
+  sheet is scoped to that group and the current admin, lists sends newest
+  first with title, local sent time, audience or **Send to all**, and the
+  recipient count recorded by the Worker at send time, and opens full detail
+  on tap. Counts are labeled as recorded at send; delivery/read status is not
+  tracked. Members do not get History.
+- New notices and newly added group membership produce data-only FCM events
+  from the Worker when Firebase is configured. Tapping **Added to a group**
+  opens that group; tapping **New group notice** fetches the notice through the
+  authenticated API and opens its detail (cold or warm launch). Missing access
+  or deleted content is handled silently/with a safe fallback.
+- Room v9 adds `push_event_state` (`MIGRATION_8_9`) to dedupe repeated push
+  events; `group_inbox_state` keeps push and WorkManager sync from duplicating
+  notices, phone alerts, or inbox entries. Saved group notices use the existing
+  deadline-reminder settings and scheduling; the in-app notification inbox
+  still records notices when phone notification permission is denied.
+- `PushTokenManager` registers/refreshes/unregisters the FCM token on sign-in,
+  account switch, rotation, and sign-out. If the optional FCM values are blank
+  in `local.properties`, Firebase is not initialized and WorkManager sync
+  remains the fallback. Setup (including `FCM_PROJECT_ID`,
+  `FCM_APPLICATION_ID`, `FCM_APPLICATION_ID_DEBUG`, `FCM_API_KEY`,
+  `FCM_SENDER_ID`, and the Worker service-account secret) is documented in
+  [`docs/FCM_SETUP.md`](../docs/FCM_SETUP.md).
+
+## Group QR invites
+
+- Admin group cards have **Invite QR**: the popup loads the group's active invite
+  on demand and keeps it stable until **Regenerate QR** is confirmed. **Download**
+  saves a 1024×1024 PNG to `Downloads/NoticeSync`; **Share** opens the Android
+  share sheet with that PNG through the app FileProvider. Regenerating replaces
+  the server code immediately, invalidating the old QR while keeping existing
+  memberships.
+- **Groups → Join via QR** offers **Scan QR code** (Google Play Services code
+  scanner, QR only) and **Choose image** (screenshot/PNG). After previewing the
+  group name, the student must tap **Join** explicitly; **Cancel** does nothing.
+  Expired/replaced QR, already-joined, and network retry states are shown in the
+  dialog, and the Groups list refreshes after joining.
+- Invite links are `https://noticesync.animetoonsekai.workers.dev/join#<code>`
+  (the base URL is configurable via `INVITE_BASE_URL` / `-PINVITE_BASE_URL` and
+  defaults to the production Worker so QR codes stay HTTPS even for local-API
+  debug builds). The manifest declares an `autoVerify` App Link for the
+  production host plus the `noticesync://join` fallback. Links opened while
+  signed out are persisted and carried through login/onboarding before the
+  confirmation appears.
+- Debug builds are not listed in the production `assetlinks.json`; use
+  **Choose image**, the custom scheme, or explicit `am start ... -p
+  app.noticesync.debug` for local tests. Domain/signing/assetlinks and remote
+  migration steps are documented in [`docs/QR_INVITES.md`](../docs/QR_INVITES.md).
+
 ## Requirements
 
 - Android Studio (or Android SDK + Gradle), JDK 17+

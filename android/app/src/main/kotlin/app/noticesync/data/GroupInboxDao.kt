@@ -23,6 +23,24 @@ data class GroupInboxStateEntity(
     val syncedAt: Long,
 )
 
+/**
+ * Records stable push event ids already handled for an account so duplicate
+ * FCM deliveries cannot produce duplicate phone alerts.
+ */
+@Entity(
+    tableName = "push_event_state",
+    primaryKeys = ["userId", "eventId"],
+    indices = [Index(value = ["userId"])],
+)
+data class PushEventStateEntity(
+    val userId: String,
+    val eventId: String,
+    val type: String,
+    val groupId: String?,
+    val noticeId: String?,
+    val receivedAt: Long,
+)
+
 @Dao
 interface GroupInboxDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
@@ -32,4 +50,12 @@ interface GroupInboxDao {
         "SELECT COUNT(*) FROM group_inbox_state WHERE userId = :userId AND serverNoticeId = :serverNoticeId",
     )
     suspend fun countSynced(userId: String, serverNoticeId: String): Int
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertPushEventIfNew(state: PushEventStateEntity): Long
+
+    @Query(
+        "SELECT COUNT(*) FROM push_event_state WHERE userId = :userId AND eventId = :eventId",
+    )
+    suspend fun countPushEvent(userId: String, eventId: String): Int
 }

@@ -9,6 +9,10 @@ export interface Env {
   SUPABASE_JWT_ISSUER?: string;
   // SUPABASE_JWT_SECRET removed: Supabase access tokens are now ES256 and are
   // verified against Supabase's public JWKS endpoint, not a shared HMAC secret.
+  /** Firebase service-account JSON (secret; set via `wrangler secret put`). */
+  FCM_SERVICE_ACCOUNT_JSON?: string | Json;
+  /** Optional FCM endpoint override for local integration tests. */
+  FCM_ENDPOINT?: string;
 }
 
 type Json = Record<string, unknown>;
@@ -261,13 +265,369 @@ async function getGroupNoticeWithCount(
     .bind(noticeId)
     .first();
   if (!row) return null;
-  const countRow = await env.DB.prepare(
-    "SELECT COUNT(*) AS c FROM notice_deliveries WHERE notice_id = ?",
-  )
-    .bind(noticeId)
-    .first();
-  const count = Number((countRow as Json | null)?.c ?? 0);
-  return groupNoticeToJson(row as Json, count);
+  const record = row as Json;
+  // The count recorded at send time is authoritative. Older/imported rows
+  // without a recorded count fall back to their durable delivery rows.
+  let count = Number(record.recipient_count ?? 0);
+  if (!Number.isFinite(count) || count <= 0) {
+    const countRow = await env.DB.prepare(
+      "SELECT COUNT(*) AS c FROM notice_deliveries WHERE notice_id = ?",
+    )
+      .bind(noticeId)
+      .first();
+    count = Number((countRow as Json | null)?.c ?? 0);
+  }
+  return groupNoticeToJson(record, count);
+}
+
+/* ------------------------------------------------------------------ */
+/* push events + FCM HTTP v1                                          */
+/* ------------------------------------------------------------------ */
+
+type FcmServiceAccount = {
+  project_id: string;
+  client_email: string;
+  private_key: string;
+  token_uri?: string;
+};
+
+type PushEventInput = {
+  id: string;
+  type: "group_added" | "group_notice";
+  userId: string;
+  groupId: string;
+  noticeId: string | null;
+  title: string;
+  body: string;
+  groupName: string;
+};
+
+let fcmTokenCache: { key: string; token: string; expiresAt: number } | null =
+  null;
+
+function base64UrlEncodeBytes(bytes: Uint8Array): string {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary)
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/g, "");
+}
+
+function base64UrlEncodeString(value: string): string {
+  return base64UrlEncodeBytes(new TextEncoder().encode(value));
+}
+
+function pemToDer(pem: string): Uint8Array {
+  const cleaned = pem
+    .replace(/-----BEGIN [^-]+-----/g, "")
+    .replace(/-----END [^-]+-----/g, "")
+    .replace(/\s+/g, "");
+  const binary = atob(cleaned);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+function parseFcmServiceAccount(env: Env): FcmServiceAccount | null {
+  const raw = env.FCM_SERVICE_ACCOUNT_JSON;
+  if (!raw) return null;
+  try {
+    const parsed =
+      typeof raw === "string" ? (JSON.parse(raw) as unknown) : (raw as unknown);
+    if (!parsed || typeof parsed !== "object") return null;
+    const sa = parsed as Record<string, unknown>;
+    if (
+      typeof sa.project_id !== "string" ||
+      typeof sa.client_email !== "string" ||
+      typeof sa.private_key !== "string"
+    ) {
+      return null;
+    }
+    return {
+      project_id: sa.project_id,
+      client_email: sa.client_email,
+      private_key: sa.private_key,
+      token_uri: typeof sa.token_uri === "string" ? sa.token_uri : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function getFcmAccessToken(sa: FcmServiceAccount): Promise<string> {
+  const tokenUri = sa.token_uri || "https://oauth2.googleapis.com/token";
+  const cacheKey = `${sa.client_email}|${sa.project_id}|${tokenUri}`;
+  if (
+    fcmTokenCache &&
+    fcmTokenCache.key === cacheKey &&
+    Date.now() < fcmTokenCache.expiresAt - 60_000
+  ) {
+    return fcmTokenCache.token;
+  }
+  const now = Math.floor(Date.now() / 1000);
+  const header = base64UrlEncodeString(
+    JSON.stringify({ alg: "RS256", typ: "JWT" }),
+  );
+  const claims = base64UrlEncodeString(
+    JSON.stringify({
+      iss: sa.client_email,
+      scope: "https://www.googleapis.com/auth/firebase.messaging",
+      aud: tokenUri,
+      iat: now,
+      exp: now + 3600,
+    }),
+  );
+  const signingInput = `${header}.${claims}`;
+  const key = await crypto.subtle.importKey(
+    "pkcs8",
+    pemToDer(sa.private_key),
+    { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const signature = new Uint8Array(
+    await crypto.subtle.sign(
+      "RSASSA-PKCS1-v1_5",
+      key,
+      new TextEncoder().encode(signingInput),
+    ),
+  );
+  const assertion = `${signingInput}.${base64UrlEncodeBytes(signature)}`;
+  const response = await fetch(tokenUri, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
+      assertion,
+    }).toString(),
+  });
+  if (!response.ok) {
+    throw new Error(`FCM auth failed (${response.status})`);
+  }
+  const data = (await response.json()) as Json;
+  const token =
+    typeof data.access_token === "string" ? data.access_token : "";
+  if (!token) throw new Error("FCM auth returned no access token");
+  const expiresIn = Number(data.expires_in ?? 3600);
+  fcmTokenCache = {
+    key: cacheKey,
+    token,
+    expiresAt: Date.now() + Math.max(60, expiresIn) * 1000,
+  };
+  return token;
+}
+
+type FcmSendOutcome = {
+  ok: boolean;
+  invalidToken: boolean;
+  error: string | null;
+};
+
+async function sendFcmMessage(
+  env: Env,
+  sa: FcmServiceAccount,
+  accessToken: string,
+  deviceToken: string,
+  data: Record<string, string>,
+): Promise<FcmSendOutcome> {
+  const endpoint =
+    env.FCM_ENDPOINT ||
+    `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(
+      sa.project_id,
+    )}/messages:send`;
+  try {
+    const response = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+      },
+      // Data-only high-priority message: the Android client fetches notice
+      // details from the authenticated API, so notice text never travels in
+      // the FCM payload.
+      body: JSON.stringify({
+        message: {
+          token: deviceToken,
+          data,
+          android: { priority: "high" },
+        },
+      }),
+    });
+    if (response.ok) return { ok: true, invalidToken: false, error: null };
+    const text = await response.text().catch(() => "");
+    const invalidToken =
+      response.status === 404 ||
+      (response.status === 400 &&
+        /UNREGISTERED|INVALID_ARGUMENT|registration token/i.test(text));
+    return {
+      ok: false,
+      invalidToken,
+      error: `FCM ${response.status}`,
+    };
+  } catch (e) {
+    return {
+      ok: false,
+      invalidToken: false,
+      error: String((e as Error)?.message ?? e).slice(0, 200),
+    };
+  }
+}
+
+async function dispatchPushEvents(
+  env: Env,
+  events: PushEventInput[],
+): Promise<void> {
+  if (events.length === 0) return;
+  const attemptAt = new Date().toISOString();
+  const sa = parseFcmServiceAccount(env);
+  if (!sa) {
+    await env.DB.batch(
+      events.map((event) =>
+        env.DB.prepare(
+          `UPDATE push_events
+           SET status = 'not_configured', last_attempt_at = ?, error = ?
+           WHERE id = ?`,
+        ).bind(attemptAt, "FCM is not configured", event.id),
+      ),
+    );
+    return;
+  }
+
+  let accessToken: string;
+  try {
+    accessToken = await getFcmAccessToken(sa);
+  } catch (e) {
+    const message = String((e as Error)?.message ?? e).slice(0, 200);
+    await env.DB.batch(
+      events.map((event) =>
+        env.DB.prepare(
+          `UPDATE push_events
+           SET status = 'failed', attempts = attempts + 1,
+               last_attempt_at = ?, error = ?
+           WHERE id = ?`,
+        ).bind(attemptAt, message, event.id),
+      ),
+    );
+    return;
+  }
+
+  for (const event of events) {
+    const { results } = await env.DB.prepare(
+      "SELECT token FROM device_tokens WHERE user_id = ?",
+    )
+      .bind(event.userId)
+      .all();
+    const tokens = ((results ?? []) as Json[])
+      .map((row) => String(row.token))
+      .filter((token) => token.length > 0);
+    if (tokens.length === 0) {
+      await env.DB.prepare(
+        `UPDATE push_events
+         SET status = 'no_token', attempts = attempts + 1,
+             last_attempt_at = ?, error = NULL
+         WHERE id = ?`,
+      )
+        .bind(attemptAt, event.id)
+        .run();
+      continue;
+    }
+
+    const data: Record<string, string> = {
+      event_id: event.id,
+      type: event.type,
+      group_id: event.groupId,
+      group_name: event.groupName,
+      title: event.title,
+      body: event.body,
+    };
+    if (event.noticeId) data.notice_id = event.noticeId;
+
+    let sent = 0;
+    let lastError: string | null = null;
+    for (const token of tokens) {
+      const outcome = await sendFcmMessage(
+        env,
+        sa,
+        accessToken,
+        token,
+        data,
+      );
+      if (outcome.ok) {
+        sent += 1;
+      } else {
+        lastError = outcome.error;
+        if (outcome.invalidToken) {
+          await env.DB.prepare("DELETE FROM device_tokens WHERE token = ?")
+            .bind(token)
+            .run();
+        }
+      }
+    }
+    const now = new Date().toISOString();
+    if (sent > 0) {
+      await env.DB.prepare(
+        `UPDATE push_events
+         SET status = 'sent', attempts = attempts + 1,
+             last_attempt_at = ?, sent_at = ?, error = ?
+         WHERE id = ?`,
+      )
+        .bind(now, now, lastError, event.id)
+        .run();
+    } else {
+      await env.DB.prepare(
+        `UPDATE push_events
+         SET status = 'failed', attempts = attempts + 1,
+             last_attempt_at = ?, error = ?
+         WHERE id = ?`,
+      )
+        .bind(now, lastError, event.id)
+        .run();
+    }
+  }
+}
+
+/**
+ * Persists push events first, then attempts FCM delivery only for events that
+ * were newly inserted (stable ids make retries idempotent). Delivery failures
+ * are recorded on the event and never fail the underlying API request.
+ */
+async function persistAndDispatchPushEvents(
+  env: Env,
+  events: PushEventInput[],
+): Promise<void> {
+  if (events.length === 0) return;
+  const now = new Date().toISOString();
+  try {
+    const results = await env.DB.batch(
+      events.map((event) =>
+        env.DB.prepare(
+          `INSERT OR IGNORE INTO push_events
+             (id, type, user_id, group_id, notice_id, created_at, status)
+           VALUES (?, ?, ?, ?, ?, ?, 'pending')`,
+        ).bind(
+          event.id,
+          event.type,
+          event.userId,
+          event.groupId,
+          event.noticeId,
+          now,
+        ),
+      ),
+    );
+    const fresh = events.filter((_, index) => {
+      const meta = (results?.[index] as { meta?: { changes?: number } } | undefined)
+        ?.meta;
+      return Number(meta?.changes ?? 0) > 0;
+    });
+    if (fresh.length > 0) {
+      await dispatchPushEvents(env, fresh);
+    }
+  } catch {
+    // Push bookkeeping must never block membership changes or notice sends.
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -410,9 +770,166 @@ export default {
     const path = url.pathname;
     const method = request.method;
 
+    if (method === "GET" && path === "/.well-known/assetlinks.json") {
+      return json([{
+        relation: ["delegate_permission/common.handle_all_urls"],
+        target: {
+          namespace: "android_app", package_name: "app.noticesync",
+          sha256_cert_fingerprints: ["12:45:2E:C9:46:8D:8F:4D:D1:EB:C2:90:AE:E4:09:DD:37:AD:21:5F:69:4E:93:A8:D8:73:26:F3:39:AB:C4:C0"],
+        },
+      }]);
+    }
+
+    // Scanners with embedded browsers may bypass Android App Links.
+    // Keep the capability in the URL fragment, out of HTTP access logs.
+    if (method === "GET" && path === "/join") {
+      return new Response(`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
+        <title>NoticeSync group invite</title>
+        <style>body{font:18px system-ui;color:#172d39;background:#edf6f5;margin:15vh auto;padding:24px;max-width:420px}
+        a{display:inline-block;background:#146458;color:white;padding:14px 22px;border-radius:30px;text-decoration:none}</style>
+        <strong>NoticeSync</strong><h1>Group invitation</h1>
+        <p>Open this invite in NoticeSync to review the group before joining.</p>
+        <a id="open">Open NoticeSync</a>
+        <p>Already have a screenshot? In Groups, select the QR scanner and choose the image.</p>
+        <script>const code=location.hash.slice(1), link=document.getElementById('open');
+        if(/^[a-f0-9]{32}$/.test(code))link.href='intent://join/'+code+'#Intent;scheme=noticesync;package=app.noticesync;end';
+        else link.textContent='Invalid invite';</script>`, {
+        headers: {
+          "Content-Type": "text/html; charset=utf-8",
+          "Referrer-Policy": "no-referrer",
+          "Cache-Control": "no-store",
+        },
+      });
+    }
+
+    const invite = path.match(/^\/groups\/([^/]+)\/invite(\/regenerate)?$/);
+    if (method === "POST" && (invite || path === "/invites/preview" || path === "/invites/join")) {
+      let userId: string;
+      try {
+        userId = await authenticatedUserId(request, env);
+      } catch {
+        return error("Sign in to use this invitation.", 401);
+      }
+      if (invite) {
+        const groupId = invite[1];
+        // Never rotate on a normal read, including concurrent first opens.
+        const row = await env.DB.prepare(
+          `INSERT INTO group_invites (group_id, code)
+           SELECT group_id, ? FROM group_members WHERE group_id=? AND user_id=? AND role='admin'
+           ON CONFLICT(group_id) DO UPDATE SET code =
+             CASE WHEN ?=1 THEN excluded.code ELSE group_invites.code END
+           RETURNING code`,
+        ).bind(crypto.randomUUID().replaceAll("-", ""), groupId, userId, invite[2] ? 1 : 0)
+          .first<{code: string}>();
+        if (!row) return error("Only a group admin can manage the QR code.", 403);
+        return Response.json(row, { headers: { "Cache-Control": "no-store" } });
+      }
+
+      const body = await request.json<{code?: unknown}>().catch(() => null);
+      const code = body?.code;
+      if (typeof code !== "string" || !/^[a-f0-9]{32}$/.test(code)) {
+        return error("Invalid group QR code.");
+      }
+      const group = await env.DB.prepare(
+        "SELECT g.id, g.name FROM group_invites i JOIN groups g ON g.id=i.group_id WHERE i.code=?",
+      ).bind(code).first<{id:string;name:string}>();
+      const revoked = () => error("This QR code is no longer valid. Ask the admin for a new one.", 410);
+      if (!group) return revoked();
+      if (path === "/invites/preview") {
+        const member = await getGroupMembership(env, group.id, userId);
+        return Response.json(
+          { ...group, member: !!member, already_member: !!member },
+          { headers: { "Cache-Control": "no-store" } },
+        );
+      }
+      // Recheck at write time. A stale preview cannot authorize a join.
+      const now = new Date().toISOString();
+      const result = await env.DB.prepare(
+        `INSERT INTO group_members(group_id,user_id,role,audience_label,created_at,updated_at)
+         SELECT group_id, ?, 'member', NULL, ?, ? FROM group_invites
+         WHERE code=? AND group_id=? AND EXISTS(SELECT 1 FROM profiles WHERE id=?)
+         ON CONFLICT(group_id,user_id) DO NOTHING`,
+      ).bind(userId, now, now, code, group.id, userId).run();
+      if (!result.meta.changes) {
+        if (!await env.DB.prepare("SELECT 1 FROM group_invites WHERE code=?").bind(code).first()) return revoked();
+        if (!await getGroupMembership(env, group.id, userId)) return error("Complete your profile before joining.", 409);
+      }
+      return Response.json(
+        { ...group, member: true, already_member: !result.meta.changes },
+        { headers: { "Cache-Control": "no-store" } },
+      );
+    }
+
     /* Phase 0 health endpoint (preserved). */
     if (path === "/health" && method === "GET") {
       return json({ status: "ok", service: "noticesync" });
+    }
+
+    /* -------------------------------------------------------------- */
+    /*  Device tokens — authenticated FCM registration lifecycle      */
+    /* -------------------------------------------------------------- */
+    if (path === "/device-tokens" && method === "POST") {
+      let userId: string;
+      try {
+        userId = await authenticatedUserId(request, env);
+      } catch (e) {
+        return error(String(e?.message ?? e), 401);
+      }
+      let body: Json;
+      try {
+        body = (await request.json()) as Json;
+      } catch {
+        return error("invalid JSON body", 400);
+      }
+      let token: string;
+      try {
+        token = requireField(body, "token").trim();
+      } catch (e) {
+        return error(String(e?.message ?? e), 400);
+      }
+      if (token.length > 4096) return error("token too long", 400);
+      const platformRaw =
+        typeof body.platform === "string" ? body.platform.trim().toLowerCase() : "android";
+      const platform = platformRaw || "android";
+      if (platform !== "android" && platform !== "ios") {
+        return error("invalid platform", 400);
+      }
+      const now = new Date().toISOString();
+      // The token is the primary key: registering the same install under a
+      // different signed-in account reassigns it to that account.
+      await env.DB.prepare(
+        `INSERT INTO device_tokens
+           (token, user_id, platform, created_at, updated_at, last_seen_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(token) DO UPDATE SET
+           user_id = excluded.user_id,
+           platform = excluded.platform,
+           updated_at = excluded.updated_at,
+           last_seen_at = excluded.last_seen_at`,
+      )
+        .bind(token, userId, platform, now, now, now)
+        .run();
+      return json({ ok: true, platform }, 200);
+    }
+
+    if (path === "/device-tokens" && method === "DELETE") {
+      let userId: string;
+      try {
+        userId = await authenticatedUserId(request, env);
+      } catch (e) {
+        return error(String(e?.message ?? e), 401);
+      }
+      const token = (url.searchParams.get("token") ?? "").trim();
+      if (!token) return error("missing required query parameter: token", 400);
+      const result = await env.DB.prepare(
+        "DELETE FROM device_tokens WHERE token = ? AND user_id = ?",
+      )
+        .bind(token, userId)
+        .run();
+      return json(
+        { ok: true, removed: Number(result.meta?.changes ?? 0) > 0 },
+        200,
+      );
     }
 
     /* -------------------------------------------------------------- */
@@ -1006,11 +1523,12 @@ export default {
       }
       const groupId = decodeURIComponent(groupMembersMatch[1]);
       const groupExists = await env.DB.prepare(
-        "SELECT id FROM groups WHERE id = ?",
+        "SELECT id, name FROM groups WHERE id = ?",
       )
         .bind(groupId)
         .first();
       if (!groupExists) return error("group not found", 404);
+      const groupName = String((groupExists as Json).name);
       const membership = await getGroupMembership(env, groupId, userId);
       if (!membership) return error("not a member of this group", 403);
       if (membership.role !== "admin") {
@@ -1065,6 +1583,20 @@ export default {
       )
         .bind(groupId, targetId, now, now)
         .run();
+      // Only a newly added membership emits this event; re-adding an existing
+      // member returns 409 above. Persisted before any FCM attempt.
+      await persistAndDispatchPushEvents(env, [
+        {
+          id: `group-added:${groupId}:${targetId}`,
+          type: "group_added",
+          userId: targetId,
+          groupId,
+          noticeId: null,
+          title: "Added to a group",
+          body: `You were added to ${groupName}.`,
+          groupName,
+        },
+      ]);
       const members = await getGroupMembers(env, groupId);
       const member = members.find((m) => String(m.user_id) === targetId) ?? null;
       const detail = await groupDetailJson(env, groupId, membership);
@@ -1291,6 +1823,104 @@ export default {
       return json({ labels: await getGroupLabels(env, groupId) }, 200);
     }
 
+    const groupHistoryMatch = path.match(/^\/groups\/([^\/]+)\/history$/);
+    if (groupHistoryMatch && method === "GET") {
+      let userId: string;
+      try {
+        userId = await authenticatedUserId(request, env);
+      } catch (e) {
+        return error(String(e?.message ?? e), 401);
+      }
+      const groupId = decodeURIComponent(groupHistoryMatch[1]);
+      const groupExists = await env.DB.prepare(
+        "SELECT id FROM groups WHERE id = ?",
+      )
+        .bind(groupId)
+        .first();
+      if (!groupExists) return error("group not found", 404);
+      const membership = await getGroupMembership(env, groupId, userId);
+      if (!membership) return error("not a member of this group", 403);
+      if (membership.role !== "admin") {
+        return error("admin role required", 403);
+      }
+      const { results } = await env.DB.prepare(
+        `SELECT n.id, n.group_id, g.name AS group_name, n.sender_id,
+                p.username AS sender_username, n.title, n.intended_audience,
+                n.audience_label, n.deadline, n.send_to_all, n.created_at,
+                n.recipient_count
+         FROM group_notices n
+         JOIN groups g ON g.id = n.group_id
+         LEFT JOIN profiles p ON p.id = n.sender_id
+         WHERE n.group_id = ? AND n.sender_id = ?
+         ORDER BY n.created_at DESC, n.id DESC`,
+      )
+        .bind(groupId, userId)
+        .all();
+      const notices = ((results ?? []) as Json[]).map((row) => {
+        const sendToAll = Boolean(row.send_to_all);
+        return {
+          id: row.id,
+          group_id: row.group_id,
+          group_name: row.group_name,
+          sender_id: row.sender_id,
+          sender_username: row.sender_username ?? null,
+          title: row.title,
+          intended_audience: row.intended_audience ?? "",
+          audience_label: sendToAll ? null : (row.audience_label ?? null),
+          deadline: row.deadline ?? null,
+          send_to_all: sendToAll,
+          created_at: row.created_at,
+          recipient_count: Number(row.recipient_count ?? 0),
+        };
+      });
+      return json({ notices }, 200);
+    }
+
+    const groupHistoryDetailMatch = path.match(
+      /^\/groups\/([^\/]+)\/history\/([^\/]+)$/,
+    );
+    if (groupHistoryDetailMatch && method === "GET") {
+      let userId: string;
+      try {
+        userId = await authenticatedUserId(request, env);
+      } catch (e) {
+        return error(String(e?.message ?? e), 401);
+      }
+      const groupId = decodeURIComponent(groupHistoryDetailMatch[1]);
+      const noticeId = decodeURIComponent(groupHistoryDetailMatch[2]);
+      const groupExists = await env.DB.prepare(
+        "SELECT id FROM groups WHERE id = ?",
+      )
+        .bind(groupId)
+        .first();
+      if (!groupExists) return error("group not found", 404);
+      const membership = await getGroupMembership(env, groupId, userId);
+      if (!membership) return error("not a member of this group", 403);
+      if (membership.role !== "admin") {
+        return error("admin role required", 403);
+      }
+      const row = await env.DB.prepare(
+        `SELECT n.*, g.name AS group_name, p.username AS sender_username
+         FROM group_notices n
+         JOIN groups g ON g.id = n.group_id
+         LEFT JOIN profiles p ON p.id = n.sender_id
+         WHERE n.id = ? AND n.group_id = ? AND n.sender_id = ?`,
+      )
+        .bind(noticeId, groupId, userId)
+        .first();
+      if (!row) return error("not found", 404);
+      const record = row as Json;
+      return json(
+        {
+          notice: groupNoticeToJson(
+            record,
+            Number(record.recipient_count ?? 0),
+          ),
+        },
+        200,
+      );
+    }
+
     const groupNoticesMatch = path.match(/^\/groups\/([^\/]+)\/notices$/);
     if (groupNoticesMatch && method === "POST") {
       let userId: string;
@@ -1301,11 +1931,12 @@ export default {
       }
       const groupId = decodeURIComponent(groupNoticesMatch[1]);
       const groupExists = await env.DB.prepare(
-        "SELECT id FROM groups WHERE id = ?",
+        "SELECT id, name FROM groups WHERE id = ?",
       )
         .bind(groupId)
         .first();
       if (!groupExists) return error("group not found", 404);
+      const groupName = String((groupExists as Json).name);
       const membership = await getGroupMembership(env, groupId, userId);
       if (!membership) return error("not a member of this group", 403);
       if (membership.role !== "admin") {
@@ -1410,8 +2041,9 @@ export default {
         env.DB.prepare(
           `INSERT INTO group_notices (
             id, group_id, sender_id, client_key, title, body, original_text,
-            intended_audience, audience_label, deadline, send_to_all, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            intended_audience, audience_label, deadline, send_to_all,
+            recipient_count, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         ).bind(
           id,
           groupId,
@@ -1424,6 +2056,7 @@ export default {
           sendToAll ? null : audienceCanonical,
           deadline,
           sendToAll ? 1 : 0,
+          recipients.length,
           now,
         ),
         ...recipients.map((recipientId) =>
@@ -1465,6 +2098,24 @@ export default {
           }
         }
         throw e;
+      }
+      const pushRecipients = recipients.filter(
+        (recipientId) => recipientId !== userId,
+      );
+      if (pushRecipients.length > 0) {
+        await persistAndDispatchPushEvents(
+          env,
+          pushRecipients.map((recipientId) => ({
+            id: `notice:${id}:${recipientId}`,
+            type: "group_notice" as const,
+            userId: recipientId,
+            groupId,
+            noticeId: id,
+            title: "New group notice",
+            body: `New notice in ${groupName}. Open NoticeSync to read it.`,
+            groupName,
+          })),
+        );
       }
       const notice = await getGroupNoticeWithCount(env, id);
       return json(

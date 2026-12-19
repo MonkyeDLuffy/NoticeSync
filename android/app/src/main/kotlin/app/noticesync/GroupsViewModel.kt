@@ -1,6 +1,8 @@
 package app.noticesync
 
 import android.app.Application
+import android.content.ClipData
+import android.content.Intent
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -8,15 +10,21 @@ import app.noticesync.data.GroupsApiResult
 import app.noticesync.data.AudienceProfile
 import app.noticesync.data.GroupAudienceResolver
 import app.noticesync.data.GroupDetail
+import app.noticesync.data.GroupHistoryDetail
+import app.noticesync.data.GroupHistoryEntry
 import app.noticesync.data.GroupLabel
 import app.noticesync.data.GroupMember
 import app.noticesync.data.GroupNoticeRequest
 import app.noticesync.data.GroupSummary
 import app.noticesync.data.GroupsRepository
+import app.noticesync.data.InviteLink
 import app.noticesync.data.NoticePdfParser
 import app.noticesync.data.OcrRepository
 import app.noticesync.data.PdfRepository
 import app.noticesync.data.Profile
+import app.noticesync.data.QrCodec
+import app.noticesync.data.QrImage
+import app.noticesync.data.QrImageStore
 import app.noticesync.data.SessionStore
 import app.noticesync.data.TextContentRepository
 import java.util.UUID
@@ -62,6 +70,51 @@ data class GroupSendPreview(
     val effectiveLabel: String?,
     val recipientCount: Int,
     val canSend: Boolean,
+)
+
+/** Admin Invite QR popup state (current active invite + exported PNG image). */
+data class InviteQrUiState(
+    val groupId: String,
+    val groupName: String,
+    val loading: Boolean = true,
+    val busy: Boolean = false,
+    val exporting: Boolean = false,
+    val code: String? = null,
+    val inviteUrl: String? = null,
+    val qr: QrImage? = null,
+    val error: String? = null,
+    val status: String? = null,
+    val statusIsError: Boolean = false,
+)
+
+enum class JoinInviteRetry { PREVIEW, JOIN }
+
+/** Student Join via QR flow state (preview confirmation, Join, errors/retry). */
+data class JoinInviteUiState(
+    val code: String? = null,
+    val groupId: String? = null,
+    val groupName: String? = null,
+    val loading: Boolean = false,
+    val joining: Boolean = false,
+    val alreadyMember: Boolean = false,
+    val joined: Boolean = false,
+    val errorTitle: String? = null,
+    val error: String? = null,
+    val retry: JoinInviteRetry? = null,
+    val expired: Boolean = false,
+)
+
+/** Admin sent-history sheet state, scoped to one group for the current admin. */
+data class GroupHistoryUiState(
+    val groupId: String,
+    val groupName: String,
+    val loading: Boolean = true,
+    val error: String? = null,
+    val items: List<GroupHistoryEntry> = emptyList(),
+    val detailId: String? = null,
+    val detail: GroupHistoryDetail? = null,
+    val detailLoading: Boolean = false,
+    val detailError: String? = null,
 )
 
 /** Computes the proposed audience and recipient count without widening. */
@@ -144,7 +197,20 @@ class GroupsViewModel(
     private val _sendState = MutableStateFlow<GroupSendUiState?>(null)
     val sendState: StateFlow<GroupSendUiState?> = _sendState.asStateFlow()
 
+    private val _historyState = MutableStateFlow<GroupHistoryUiState?>(null)
+    val historyState: StateFlow<GroupHistoryUiState?> = _historyState.asStateFlow()
+
+    private val _inviteQr = MutableStateFlow<InviteQrUiState?>(null)
+    val inviteQr: StateFlow<InviteQrUiState?> = _inviteQr.asStateFlow()
+
+    private val _joinInvite = MutableStateFlow<JoinInviteUiState?>(null)
+    val joinInvite: StateFlow<JoinInviteUiState?> = _joinInvite.asStateFlow()
+
     private var importedJob: Job? = null
+    private var inviteQrJob: Job? = null
+    private var inviteDecodeJob: Job? = null
+    private var invitePreviewJob: Job? = null
+    private var inviteJoinJob: Job? = null
 
     fun useProfile(profile: Profile?) {
         audienceProfile = profile?.let { AudienceProfile.from(it) }
@@ -153,16 +219,26 @@ class GroupsViewModel(
     fun clear() {
         importedJob?.cancel()
         importedJob = null
+        inviteQrJob?.cancel()
+        inviteQrJob = null
+        cancelInviteJoinJobs()
         audienceProfile = null
         _groups.value = null
         _groupsError.value = null
         _manageGroup.value = null
         _manageError.value = null
         _sendState.value = null
+        _historyState.value = null
+        _inviteQr.value = null
+        _joinInvite.value = null
     }
 
     fun clearMessage() {
         _message.value = null
+    }
+
+    fun showMessage(text: String) {
+        _message.value = text
     }
 
     fun clearManageState() {
@@ -218,19 +294,37 @@ class GroupsViewModel(
         }
     }
 
+    private var manageJob: Job? = null
+
     fun loadManageGroup(groupId: String) {
-        val token = token() ?: run {
-            _manageError.value = "Sign in to manage this group."
-            return
-        }
+        manageJob?.cancel()
+        manageJob = viewModelScope.launch { fetchManageGroup(groupId) }
+    }
+
+    // A newly added group may not exist in the cached summaries yet.
+    suspend fun openLinkedGroup(groupId: String): GroupDetail? {
+        manageJob?.cancel()
+        return fetchManageGroup(groupId)
+    }
+
+    private suspend fun fetchManageGroup(groupId: String): GroupDetail? {
         _manageGroup.value = null
         _manageError.value = null
+        val token = token() ?: run {
+            _manageError.value = "Sign in to manage this group."
+            return null
+        }
         _manageLoading.value = true
-        viewModelScope.launch {
-            when (val result = groupsRepository.getGroup(token, groupId)) {
-                is GroupsApiResult.Failure -> _manageError.value = result.message
-                is GroupsApiResult.Success -> _manageGroup.value = result.value
+        try {
+            return when (val result = groupsRepository.getGroup(token, groupId)) {
+                is GroupsApiResult.Failure -> {
+                    _manageError.value = result.message
+                    null
+                }
+                is GroupsApiResult.Success -> result.value.takeIf { it.id == groupId }
+                    .also { _manageGroup.value = it }
             }
+        } finally {
             _manageLoading.value = false
         }
     }
@@ -397,6 +491,591 @@ class GroupsViewModel(
         }
         refreshGroups()
         if (clearBusy) _manageBusy.value = false
+    }
+
+    // ---------- Admin sent history ----------
+
+    fun openHistory(groupId: String, groupName: String) {
+        _historyState.value = GroupHistoryUiState(
+            groupId = groupId,
+            groupName = groupName,
+            loading = true,
+        )
+        loadHistory(groupId)
+    }
+
+    fun retryHistory() {
+        val state = _historyState.value ?: return
+        loadHistory(state.groupId)
+    }
+
+    private fun loadHistory(groupId: String) {
+        val token = token()
+        if (token == null) {
+            _historyState.update {
+                it?.takeIf { s -> s.groupId == groupId }?.copy(
+                    loading = false,
+                    error = "Sign in to view sent history.",
+                )
+            }
+            return
+        }
+        _historyState.update {
+            it?.takeIf { s -> s.groupId == groupId }?.copy(
+                loading = true,
+                error = null,
+            )
+        }
+        viewModelScope.launch {
+            when (val result = groupsRepository.fetchHistory(token, groupId)) {
+                is GroupsApiResult.Failure -> _historyState.update {
+                    it?.takeIf { s -> s.groupId == groupId }?.copy(
+                        loading = false,
+                        error = result.message,
+                    )
+                }
+                is GroupsApiResult.Success -> _historyState.update {
+                    it?.takeIf { s -> s.groupId == groupId }?.copy(
+                        loading = false,
+                        error = null,
+                        items = result.value,
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissHistory() {
+        _historyState.value = null
+    }
+
+    fun openHistoryDetail(noticeId: String) {
+        val state = _historyState.value ?: return
+        val token = token()
+        if (token == null) {
+            _historyState.update {
+                it?.takeIf { s -> s.groupId == state.groupId }?.copy(
+                    detailId = noticeId,
+                    detail = null,
+                    detailLoading = false,
+                    detailError = "Sign in to view notice details.",
+                )
+            }
+            return
+        }
+        _historyState.update {
+            it?.takeIf { s -> s.groupId == state.groupId }?.copy(
+                detailId = noticeId,
+                detail = null,
+                detailLoading = true,
+                detailError = null,
+            )
+        }
+        viewModelScope.launch {
+            when (val result = groupsRepository.fetchHistoryDetail(token, state.groupId, noticeId)) {
+                is GroupsApiResult.Failure -> _historyState.update {
+                    it?.takeIf { s -> s.groupId == state.groupId && s.detailId == noticeId }?.copy(
+                        detailLoading = false,
+                        detailError = result.message,
+                    )
+                }
+                is GroupsApiResult.Success -> _historyState.update {
+                    it?.takeIf { s -> s.groupId == state.groupId && s.detailId == noticeId }?.copy(
+                        detailLoading = false,
+                        detailError = null,
+                        detail = result.value,
+                    )
+                }
+            }
+        }
+    }
+
+    fun retryHistoryDetail() {
+        val noticeId = _historyState.value?.detailId ?: return
+        openHistoryDetail(noticeId)
+    }
+
+    fun closeHistoryDetail() {
+        _historyState.update {
+            it?.copy(
+                detailId = null,
+                detail = null,
+                detailLoading = false,
+                detailError = null,
+            )
+        }
+    }
+
+    // ---------- Admin Invite QR ----------
+
+    fun openInviteQr(groupId: String, groupName: String) {
+        inviteQrJob?.cancel()
+        _inviteQr.value = InviteQrUiState(groupId = groupId, groupName = groupName, loading = true)
+        requestInviteQr(groupId, regenerate = false)
+    }
+
+    fun retryInviteQr() {
+        val state = _inviteQr.value ?: return
+        if (state.loading || state.busy || state.exporting) return
+        _inviteQr.update { current ->
+            current?.takeIf { it.groupId == state.groupId }?.copy(
+                loading = current.qr == null,
+                error = null,
+                status = null,
+                statusIsError = false,
+            )
+        }
+        requestInviteQr(state.groupId, regenerate = false)
+    }
+
+    fun regenerateInviteQr() {
+        val state = _inviteQr.value ?: return
+        if (state.loading || state.busy || state.exporting) return
+        _inviteQr.update { current ->
+            current?.takeIf { it.groupId == state.groupId }?.copy(
+                busy = true,
+                error = null,
+                status = null,
+                statusIsError = false,
+            )
+        }
+        requestInviteQr(state.groupId, regenerate = true)
+    }
+
+    private fun requestInviteQr(groupId: String, regenerate: Boolean) {
+        inviteQrJob?.cancel()
+        val token = token()
+        if (token == null) {
+            _inviteQr.update { current ->
+                current?.takeIf { it.groupId == groupId }?.copy(
+                    loading = false,
+                    busy = false,
+                    error = "Sign in to manage the QR code.",
+                )
+            }
+            return
+        }
+        inviteQrJob = viewModelScope.launch {
+            val result = if (regenerate) {
+                groupsRepository.regenerateInvite(token, groupId)
+            } else {
+                groupsRepository.fetchInvite(token, groupId)
+            }
+            if (inviteQrJob !== coroutineContext[Job]) return@launch
+            when (result) {
+                is GroupsApiResult.Failure -> {
+                    _inviteQr.update { current ->
+                        current?.takeIf { it.groupId == groupId }?.copy(
+                            loading = false,
+                            busy = false,
+                            error = result.message,
+                        )
+                    }
+                }
+                is GroupsApiResult.Success -> {
+                    val code = result.value
+                    val inviteUrl = InviteLink.buildUrl(BuildConfig.INVITE_BASE_URL, code)
+                    if (inviteUrl == null) {
+                        _inviteQr.update { current ->
+                            current?.takeIf { it.groupId == groupId }?.copy(
+                                loading = false,
+                                busy = false,
+                                error = "Invite URL is not configured as a valid HTTPS address.",
+                            )
+                        }
+                        return@launch
+                    }
+                    val encoded = runCatching {
+                        withContext(Dispatchers.Default) {
+                            QrCodec.encode(inviteUrl, QrCodec.DEFAULT_SIZE)
+                        }
+                    }
+                    if (inviteQrJob !== coroutineContext[Job]) return@launch
+                    val qr = encoded.getOrNull()
+                    if (qr == null) {
+                        _inviteQr.update { current ->
+                            current?.takeIf { it.groupId == groupId }?.copy(
+                                loading = false,
+                                busy = false,
+                                error = "Could not generate the QR image: " +
+                                    (encoded.exceptionOrNull()?.message ?: "unknown error"),
+                            )
+                        }
+                        return@launch
+                    }
+                    _inviteQr.update { current ->
+                        current?.takeIf { it.groupId == groupId }?.copy(
+                            loading = false,
+                            busy = false,
+                            code = code,
+                            inviteUrl = inviteUrl,
+                            qr = qr,
+                            error = null,
+                            status = if (regenerate) {
+                                "New QR generated. The old QR no longer works."
+                            } else {
+                                current.status
+                            },
+                            statusIsError = false,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun downloadInviteQr() {
+        val state = _inviteQr.value ?: return
+        val qr = state.qr ?: return
+        if (state.loading || state.busy || state.exporting) return
+        val groupId = state.groupId
+        val app = getApplication<Application>()
+        _inviteQr.update { current ->
+            current?.takeIf { it.groupId == groupId }?.copy(
+                exporting = true,
+                status = null,
+                statusIsError = false,
+            )
+        }
+        viewModelScope.launch {
+            val outcome = withContext(Dispatchers.IO) {
+                QrImageStore.saveToDownloads(app, qr, state.groupName)
+            }
+            _inviteQr.update { current ->
+                current?.takeIf { it.groupId == groupId }?.copy(
+                    exporting = false,
+                    status = outcome.fold(
+                        onSuccess = { "Saved PNG to $it." },
+                        onFailure = { "Could not save PNG: ${it.message ?: "unknown error"}" },
+                    ),
+                    statusIsError = outcome.isFailure,
+                )
+            }
+        }
+    }
+
+    fun shareInviteQr() {
+        val state = _inviteQr.value ?: return
+        val qr = state.qr ?: return
+        if (state.loading || state.busy || state.exporting) return
+        val groupId = state.groupId
+        val app = getApplication<Application>()
+        _inviteQr.update { current ->
+            current?.takeIf { it.groupId == groupId }?.copy(
+                exporting = true,
+                status = null,
+                statusIsError = false,
+            )
+        }
+        viewModelScope.launch {
+            val prepared = withContext(Dispatchers.IO) {
+                QrImageStore.writeSharePng(app, qr, state.groupName)
+            }
+            val uri = prepared.getOrNull()
+            if (uri == null) {
+                val detail = prepared.exceptionOrNull()?.message ?: "unknown error"
+                _inviteQr.update { current ->
+                    current?.takeIf { it.groupId == groupId }?.copy(
+                        exporting = false,
+                        status = "Could not prepare PNG for sharing: $detail",
+                        statusIsError = true,
+                    )
+                }
+                return@launch
+            }
+            val shareError = runCatching {
+                val send = Intent(Intent.ACTION_SEND).apply {
+                    type = "image/png"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    putExtra(Intent.EXTRA_SUBJECT, "Join ${state.groupName} on NoticeSync")
+                    clipData = ClipData.newUri(app.contentResolver, "NoticeSync invite QR", uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                val chooser = Intent.createChooser(send, "Share invite QR").apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                app.startActivity(chooser)
+            }.exceptionOrNull()
+            _inviteQr.update { current ->
+                current?.takeIf { it.groupId == groupId }?.copy(
+                    exporting = false,
+                    status = if (shareError == null) {
+                        "Share sheet opened with PNG."
+                    } else {
+                        "Could not open share sheet: ${shareError.message ?: "unknown error"}"
+                    },
+                    statusIsError = shareError != null,
+                )
+            }
+        }
+    }
+
+    fun dismissInviteQr() {
+        if (_inviteQr.value?.busy == true || _inviteQr.value?.exporting == true) return
+        inviteQrJob?.cancel()
+        inviteQrJob = null
+        _inviteQr.value = null
+    }
+
+    // ---------- Student Join via QR ----------
+
+    private fun cancelInviteJoinJobs() {
+        inviteDecodeJob?.cancel()
+        inviteDecodeJob = null
+        invitePreviewJob?.cancel()
+        invitePreviewJob = null
+        inviteJoinJob?.cancel()
+        inviteJoinJob = null
+    }
+
+    /** Handles the raw text returned by the camera code scanner. */
+    fun handleInviteScanPayload(raw: String?) {
+        cancelInviteJoinJobs()
+        val link = InviteLink.parse(raw)
+        if (link == null) {
+            _joinInvite.value = JoinInviteUiState(
+                errorTitle = "Not a NoticeSync invite",
+                error = "That QR code isn't a NoticeSync group invite.",
+            )
+            return
+        }
+        startInvitePreview(link.code)
+    }
+
+    /** Reads a QR code from a chosen image/screenshot, then previews the invite. */
+    fun decodeInviteImage(uri: Uri) {
+        cancelInviteJoinJobs()
+        _joinInvite.value = JoinInviteUiState(loading = true)
+        val app = getApplication<Application>()
+        inviteDecodeJob = viewModelScope.launch {
+            val decoded = withContext(Dispatchers.IO) {
+                runCatching { QrImageStore.decodeQrFromUri(app, uri) }
+            }
+            if (inviteDecodeJob !== coroutineContext[Job]) return@launch
+            if (_joinInvite.value?.loading != true) return@launch
+            val failure = decoded.exceptionOrNull()
+            if (failure != null) {
+                _joinInvite.value = JoinInviteUiState(
+                    errorTitle = "Could not read image",
+                    error = "Could not open that image. Try another screenshot or scan the QR code with the camera.",
+                )
+                return@launch
+            }
+            val raw = decoded.getOrNull()
+            if (raw.isNullOrBlank()) {
+                _joinInvite.value = JoinInviteUiState(
+                    errorTitle = "No QR code found",
+                    error = "No QR code was found in that image. Try a clearer image or scan the QR code with the camera.",
+                )
+                return@launch
+            }
+            val link = InviteLink.parse(raw)
+            if (link == null) {
+                _joinInvite.value = JoinInviteUiState(
+                    errorTitle = "Not a NoticeSync invite",
+                    error = "That QR code isn't a NoticeSync group invite.",
+                )
+                return@launch
+            }
+            startInvitePreview(link.code)
+        }
+    }
+
+    /** Fetches the group name for an invite code and shows the Join confirmation. */
+    fun previewInvite(rawCode: String) {
+        cancelInviteJoinJobs()
+        val code = InviteLink.normalizeCode(rawCode)
+        if (code == null) {
+            _joinInvite.value = JoinInviteUiState(
+                errorTitle = "Invalid invite",
+                error = "This invite link is not valid.",
+            )
+            return
+        }
+        startInvitePreview(code)
+    }
+
+    private fun startInvitePreview(code: String) {
+        invitePreviewJob?.cancel()
+        inviteJoinJob?.cancel()
+        inviteJoinJob = null
+        _joinInvite.value = JoinInviteUiState(code = code, loading = true)
+        launchInvitePreview(code)
+    }
+
+    private fun launchInvitePreview(code: String) {
+        invitePreviewJob?.cancel()
+        val token = token()
+        if (token == null) {
+            _joinInvite.update { current ->
+                current?.takeIf { it.code == code }?.copy(
+                    loading = false,
+                    errorTitle = "Sign in required",
+                    error = "Sign in to join a group.",
+                    retry = null,
+                )
+            }
+            return
+        }
+        invitePreviewJob = viewModelScope.launch {
+            val result = groupsRepository.previewInvite(token, code)
+            if (invitePreviewJob !== coroutineContext[Job]) return@launch
+            val current = _joinInvite.value ?: return@launch
+            if (current.code != code || !current.loading) return@launch
+            when (result) {
+                is GroupsApiResult.Failure -> {
+                    applyInviteFailure(code, result, JoinInviteRetry.PREVIEW)
+                }
+                is GroupsApiResult.Success -> {
+                    val preview = result.value
+                    _joinInvite.update { state ->
+                        state?.takeIf { it.code == code && it.loading }?.copy(
+                            loading = false,
+                            groupId = preview.id,
+                            groupName = preview.name,
+                            alreadyMember = preview.alreadyMember || preview.member,
+                            error = null,
+                            errorTitle = null,
+                            retry = null,
+                            expired = false,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    /** Explicit Join action. Repeat joins are idempotent on the Worker. */
+    fun confirmJoinInvite() {
+        val state = _joinInvite.value ?: return
+        if (state.loading || state.joining || state.joined) return
+        val code = state.code ?: return
+        if (state.error != null && state.retry != JoinInviteRetry.JOIN) return
+        val token = token()
+        if (token == null) {
+            _joinInvite.update { current ->
+                current?.takeIf { it.code == code }?.copy(
+                    joining = false,
+                    errorTitle = "Sign in required",
+                    error = "Sign in to join a group.",
+                    retry = null,
+                )
+            }
+            return
+        }
+        inviteJoinJob?.cancel()
+        _joinInvite.update { current ->
+            current?.takeIf { it.code == code }?.copy(
+                joining = true,
+                errorTitle = null,
+                error = null,
+                retry = null,
+                expired = false,
+            )
+        }
+        inviteJoinJob = viewModelScope.launch {
+            val result = groupsRepository.joinInvite(token, code)
+            if (inviteJoinJob !== coroutineContext[Job]) return@launch
+            val current = _joinInvite.value ?: return@launch
+            if (current.code != code || !current.joining) return@launch
+            when (result) {
+                is GroupsApiResult.Failure -> {
+                    applyInviteFailure(code, result, JoinInviteRetry.JOIN)
+                }
+                is GroupsApiResult.Success -> {
+                    val joined = result.value
+                    val name = joined.name.ifBlank { current.groupName ?: "Group" }
+                    _joinInvite.update { s ->
+                        s?.takeIf { it.code == code }?.copy(
+                            joining = false,
+                            joined = true,
+                            alreadyMember = joined.alreadyMember,
+                            groupId = joined.id.ifBlank { s.groupId },
+                            groupName = name,
+                            errorTitle = null,
+                            error = null,
+                            retry = null,
+                            expired = false,
+                        )
+                    }
+                    refreshGroups()
+                }
+            }
+        }
+    }
+
+    fun retryJoinInvite() {
+        val state = _joinInvite.value ?: return
+        when (state.retry) {
+            JoinInviteRetry.PREVIEW -> {
+                val code = state.code ?: return
+                invitePreviewJob?.cancel()
+                inviteJoinJob?.cancel()
+                _joinInvite.value = state.copy(
+                    loading = true,
+                    joining = false,
+                    error = null,
+                    errorTitle = null,
+                    retry = null,
+                    expired = false,
+                )
+                launchInvitePreview(code)
+            }
+            JoinInviteRetry.JOIN -> {
+                if (state.loading || state.joining || state.joined) return
+                confirmJoinInvite()
+            }
+            null -> Unit
+        }
+    }
+
+    fun dismissJoinInvite() {
+        if (_joinInvite.value?.joining == true) return
+        cancelInviteJoinJobs()
+        _joinInvite.value = null
+    }
+
+    private fun applyInviteFailure(
+        code: String,
+        failure: GroupsApiResult.Failure,
+        retryAction: JoinInviteRetry,
+    ) {
+        val expired = failure.statusCode == 410
+        val retryable = failure.statusCode == null || failure.statusCode >= 500
+        val title = when {
+            expired -> "QR code expired or replaced"
+            failure.statusCode == 400 -> "Invalid invite"
+            failure.statusCode == 401 -> "Sign in required"
+            retryAction == JoinInviteRetry.JOIN -> "Could not join group"
+            else -> "Could not check invite"
+        }
+        val detail = failure.message.trim().takeIf {
+            it.isNotBlank() && !it.equals("Network error", ignoreCase = true)
+        }
+        val message = when {
+            expired -> failure.message
+            retryable -> {
+                val action = if (retryAction == JoinInviteRetry.PREVIEW) {
+                    "Could not reach NoticeSync to check this invite."
+                } else {
+                    "Could not reach NoticeSync to join this group."
+                }
+                "$action Check your connection and try again." +
+                    if (detail != null) " ($detail)" else ""
+            }
+            else -> failure.message
+        }
+        _joinInvite.update { current ->
+            current?.takeIf { it.code == code }?.copy(
+                loading = false,
+                joining = false,
+                errorTitle = title,
+                error = message,
+                retry = if (retryable) retryAction else null,
+                expired = expired,
+            )
+        }
     }
 
     // ---------- Send flow ----------

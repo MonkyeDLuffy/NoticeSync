@@ -11,9 +11,29 @@ val localProperties = Properties()
 if (localPropertiesFile.exists()) {
     localPropertiesFile.inputStream().use { localProperties.load(it) }
 }
-val apiBaseUrl: String = localProperties.getProperty("API_BASE_URL", "")
+// Allow a build-time override, e.g. -PAPI_BASE_URL=http://127.0.0.1:8787 for
+// local Worker testing via `adb reverse`.
+val apiBaseUrl: String = providers.gradleProperty("API_BASE_URL").orNull
+    ?: localProperties.getProperty("API_BASE_URL", "")
+// Public HTTPS base URL encoded in admin invite QR codes. It must match the
+// Android App Links host in AndroidManifest.xml. Defaults to the production
+// Worker domain so QR links stay https/shareable even for local-API debug builds.
+val inviteBaseUrl: String = (providers.gradleProperty("INVITE_BASE_URL").orNull
+    ?: localProperties.getProperty("INVITE_BASE_URL", ""))
+    .trim()
+    .trimEnd('/')
+    .ifBlank { "https://noticesync.animetoonsekai.workers.dev" }
 val supabaseUrl: String = localProperties.getProperty("SUPABASE_URL", "")
 val supabaseAnonKey: String = localProperties.getProperty("SUPABASE_ANON_KEY", "")
+// Optional Firebase Cloud Messaging client config (non-secret Android app
+// identifiers). Leave blank to run without FCM; WorkManager sync still works.
+val fcmProjectId: String = localProperties.getProperty("FCM_PROJECT_ID", "")
+// Release package (app.noticesync) Firebase Android App ID.
+val fcmApplicationId: String = localProperties.getProperty("FCM_APPLICATION_ID", "")
+// Optional debug package (app.noticesync.debug) Firebase Android App ID.
+val fcmApplicationIdDebug: String = localProperties.getProperty("FCM_APPLICATION_ID_DEBUG", "")
+val fcmApiKey: String = localProperties.getProperty("FCM_API_KEY", "")
+val fcmSenderId: String = localProperties.getProperty("FCM_SENDER_ID", "")
 
 // Release signing material stays outside Git and is supplied per build via
 // Gradle properties, e.g. -PNOTICESYNC_RELEASE_STORE_FILE=/path/noticesync.p12
@@ -30,14 +50,20 @@ android {
         applicationId = "app.noticesync"
         minSdk = 24
         targetSdk = 34
-        versionCode = 6
-        versionName = "0.5.0-beta.1"
+        versionCode = 7
+        versionName = "0.5.0-beta.2"
 
         // Configurable API base URL / Supabase config from local.properties
         // (machine-specific, kept out of Git).
         buildConfigField("String", "API_BASE_URL", "\"$apiBaseUrl\"")
+        buildConfigField("String", "INVITE_BASE_URL", "\"$inviteBaseUrl\"")
         buildConfigField("String", "SUPABASE_URL", "\"$supabaseUrl\"")
         buildConfigField("String", "SUPABASE_ANON_KEY", "\"$supabaseAnonKey\"")
+        buildConfigField("String", "FCM_PROJECT_ID", "\"$fcmProjectId\"")
+        buildConfigField("String", "FCM_APPLICATION_ID", "\"$fcmApplicationId\"")
+        buildConfigField("String", "FCM_APPLICATION_ID_DEBUG", "\"$fcmApplicationIdDebug\"")
+        buildConfigField("String", "FCM_API_KEY", "\"$fcmApiKey\"")
+        buildConfigField("String", "FCM_SENDER_ID", "\"$fcmSenderId\"")
 
         signingConfigs {
             if (!releaseStorePath.isNullOrBlank() &&
@@ -92,6 +118,8 @@ android {
 }
 
 dependencies {
+    implementation("com.google.zxing:core:3.5.3")
+    implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
     implementation(platform("androidx.compose:compose-bom:2024.10.00"))
     implementation("androidx.core:core-ktx:1.12.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.7.0")
@@ -124,6 +152,10 @@ dependencies {
 
     // WorkManager + local alarms for deadline reminders (entirely on-device).
     implementation("androidx.work:work-runtime-ktx:2.9.0")
+
+    // Firebase Cloud Messaging (data-only push; optional at runtime until
+    // Firebase app identifiers are supplied via local.properties).
+    implementation("com.google.firebase:firebase-messaging:24.0.3")
 
     // Personal inbox: local-only Room storage scoped by signed-in user id.
     implementation("androidx.room:room-runtime:2.6.1")

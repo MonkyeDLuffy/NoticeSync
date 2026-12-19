@@ -50,9 +50,11 @@ Allow phone notifications for alerts outside the app. If exact alarms are unavai
 
 ## Groups (beta)
 
-Group admins can create a group, add students by their exact `@username` or permanent **Notice ID (NID)** from Profile, configure audience labels, and send a notice to a label or explicitly to everyone in the group.
+Group admins can create a group, add students by their exact `@username` or permanent **Notice ID (NID)** from Profile, configure audience labels, and send a notice to a label or explicitly to everyone in the group. Each admin group card has **History** beside **Send**, listing that admin's prior sends in that group newest first with the audience (or **Send to all**) and the recipient count recorded at send time; tap an entry for details.
 
-Notices delivered to you sync into **My notices** when the app opens, when you refresh, and periodically via Android background refresh. They appear as **For you** with the group name. Instant push while the app is closed is not available yet. Group notices and memberships are stored by the Cloudflare Worker in D1; personal inbox imports stay on your phone.
+Notices delivered to you sync into **My notices** when the app opens, when you refresh, and periodically via Android background refresh. They appear as **For you** with the group name. Self-hosted builds can enable instant FCM push for new group notices and new memberships once Firebase is configured — see [Firebase / FCM setup](docs/FCM_SETUP.md); without those credentials, instant push while the app is closed remains unavailable. Group notices and memberships are stored by the Cloudflare Worker in D1; personal inbox imports stay on your phone.
+
+Group admins can also share a reusable **Invite QR** (downloadable/shared PNG; regenerating replaces the old code immediately). Students open it from **Groups → Join via QR → Scan QR code / Choose image** or an invite link, confirm the group name explicitly, and join as a regular member. Invite links use an HTTPS App Link or the `noticesync://join/<code>` fallback; domain, signing, migration, and verification setup is in [Group QR invites](docs/QR_INVITES.md).
 
 ## Sharing into NoticeSync
 
@@ -95,6 +97,12 @@ SUPABASE_ANON_KEY=your-public-anon-key
 
 Use a public client key for the same Supabase project as the Worker. Keep service-role keys, signing keys and passwords out of the app and repository.
 
+Group invite QR codes default to the public HTTPS Worker base URL
+`https://noticesync.animetoonsekai.workers.dev`; set `INVITE_BASE_URL` in
+`local.properties` (or build with `-PINVITE_BASE_URL=https://...`) if your
+Worker domain differs. The host must be HTTPS and should match the App Links
+host in `AndroidManifest.xml`; see [docs/QR_INVITES.md](docs/QR_INVITES.md).
+
 ### 2. Test and build
 
 Run these commands from `android/`.
@@ -125,6 +133,8 @@ npm run dev
 ```
 
 Check `GET /health` at the URL Wrangler prints. For phone testing, configure an HTTPS Worker URL the device can reach. Before deploying your own Worker, update the D1 binding and Supabase settings in [wrangler.toml](api/wrangler.toml).
+
+Optional instant push needs a Firebase project, Firebase app IDs in `android/local.properties`, and the Worker secret `FCM_SERVICE_ACCOUNT_JSON`. Follow [docs/FCM_SETUP.md](docs/FCM_SETUP.md) when you are ready to configure it.
 
 ## Explore the code
 

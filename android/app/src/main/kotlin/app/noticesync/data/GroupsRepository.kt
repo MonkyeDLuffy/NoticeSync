@@ -60,11 +60,12 @@ class GroupsRepository(
                     null
                 }
                 GroupsApiResult.Failure(
-                    when {
+                    message = when {
                         message != null -> message
                         code == 401 -> "Session expired. Sign in again."
                         else -> "Request failed ($code)"
                     },
+                    statusCode = code,
                 )
             }
         } catch (e: Exception) {
@@ -224,6 +225,169 @@ class GroupsRepository(
             }
         }
     }
+
+    /** Fetches one delivered notice through the authenticated recipient route. */
+    suspend fun fetchNotice(token: String, noticeId: String): GroupsApiResult<ReceivedGroupNotice> {
+        return when (val r = call("GET", "/group-notices/${enc(noticeId)}", token)) {
+            is GroupsApiResult.Failure -> r
+            is GroupsApiResult.Success -> {
+                val notice = r.value.optJSONObject("notice")
+                if (notice == null) GroupsApiResult.Failure("Notice missing from response")
+                else GroupsApiResult.Success(parseReceivedNotice(notice))
+            }
+        }
+    }
+
+    suspend fun fetchHistory(
+        token: String,
+        groupId: String,
+    ): GroupsApiResult<List<GroupHistoryEntry>> {
+        return when (val r = call("GET", "/groups/${enc(groupId)}/history", token)) {
+            is GroupsApiResult.Failure -> r
+            is GroupsApiResult.Success -> {
+                val arr = r.value.optJSONArray("notices") ?: JSONArray()
+                val out = mutableListOf<GroupHistoryEntry>()
+                for (i in 0 until arr.length()) {
+                    arr.optJSONObject(i)?.let { out += parseHistoryEntry(it) }
+                }
+                GroupsApiResult.Success(out)
+            }
+        }
+    }
+
+    suspend fun fetchHistoryDetail(
+        token: String,
+        groupId: String,
+        noticeId: String,
+    ): GroupsApiResult<GroupHistoryDetail> {
+        return when (val r = call(
+            "GET",
+            "/groups/${enc(groupId)}/history/${enc(noticeId)}",
+            token,
+        )) {
+            is GroupsApiResult.Failure -> r
+            is GroupsApiResult.Success -> {
+                val notice = r.value.optJSONObject("notice")
+                    ?: return GroupsApiResult.Failure("Notice missing from response")
+                GroupsApiResult.Success(
+                    GroupHistoryDetail(
+                        notice = parseReceivedNotice(notice),
+                        recipientCount = notice.optInt("recipient_count", 0),
+                    ),
+                )
+            }
+        }
+    }
+
+    /** Admin-only: fetches (generating on first call) the group's active invite code. */
+    suspend fun fetchInvite(token: String, groupId: String): GroupsApiResult<String> =
+        inviteCodeResult(call("POST", "/groups/${enc(groupId)}/invite", token))
+
+    /** Admin-only: replaces the active invite code, immediately invalidating the old one. */
+    suspend fun regenerateInvite(token: String, groupId: String): GroupsApiResult<String> =
+        inviteCodeResult(call("POST", "/groups/${enc(groupId)}/invite/regenerate", token))
+
+    private fun inviteCodeResult(result: GroupsApiResult<JSONObject>): GroupsApiResult<String> {
+        return when (result) {
+            is GroupsApiResult.Failure -> result
+            is GroupsApiResult.Success -> {
+                val code = InviteLink.normalizeCode(result.value.optString("code", ""))
+                if (code == null) {
+                    GroupsApiResult.Failure("Invite code missing from response")
+                } else {
+                    GroupsApiResult.Success(code)
+                }
+            }
+        }
+    }
+
+    suspend fun previewInvite(
+        token: String,
+        code: String,
+    ): GroupsApiResult<GroupInvitePreview> {
+        val body = JSONObject().put("code", code)
+        return when (val r = call("POST", "/invites/preview", token, body)) {
+            is GroupsApiResult.Failure -> r
+            is GroupsApiResult.Success -> {
+                val json = r.value
+                val id = json.optString("id", "")
+                val name = json.optString("name", "")
+                if (id.isBlank() || name.isBlank()) {
+                    GroupsApiResult.Failure("Group missing from invite preview")
+                } else {
+                    val member = json.optBoolean("member", false)
+                    GroupsApiResult.Success(
+                        GroupInvitePreview(
+                            id = id,
+                            name = name,
+                            member = member,
+                            alreadyMember = json.optBoolean("already_member", member),
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    suspend fun joinInvite(token: String, code: String): GroupsApiResult<GroupJoinResult> {
+        val body = JSONObject().put("code", code)
+        return when (val r = call("POST", "/invites/join", token, body)) {
+            is GroupsApiResult.Failure -> r
+            is GroupsApiResult.Success -> {
+                val json = r.value
+                val id = json.optString("id", "")
+                val name = json.optString("name", "")
+                if (id.isBlank() || name.isBlank()) {
+                    GroupsApiResult.Failure("Group missing from join response")
+                } else {
+                    GroupsApiResult.Success(
+                        GroupJoinResult(
+                            id = id,
+                            name = name,
+                            member = json.optBoolean("member", true),
+                            alreadyMember = json.optBoolean("already_member", false),
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    suspend fun registerDeviceToken(
+        token: String,
+        deviceToken: String,
+        platform: String = "android",
+    ): GroupsApiResult<Unit> {
+        val body = JSONObject().put("token", deviceToken).put("platform", platform)
+        return when (val r = call("POST", "/device-tokens", token, body)) {
+            is GroupsApiResult.Failure -> r
+            is GroupsApiResult.Success -> GroupsApiResult.Success(Unit)
+        }
+    }
+
+    suspend fun unregisterDeviceToken(
+        token: String,
+        deviceToken: String,
+    ): GroupsApiResult<Unit> {
+        val path = "/device-tokens?token=${enc(deviceToken)}"
+        return when (val r = call("DELETE", path, token)) {
+            is GroupsApiResult.Failure -> r
+            is GroupsApiResult.Success -> GroupsApiResult.Success(Unit)
+        }
+    }
+
+    private fun parseHistoryEntry(json: JSONObject): GroupHistoryEntry = GroupHistoryEntry(
+        id = json.optString("id", ""),
+        groupId = json.optString("group_id", ""),
+        groupName = json.optString("group_name", ""),
+        title = json.optString("title", ""),
+        intendedAudience = json.optString("intended_audience", ""),
+        audienceLabel = optStringNull(json, "audience_label"),
+        deadline = optStringNull(json, "deadline"),
+        sendToAll = json.optBoolean("send_to_all", false),
+        createdAt = json.optString("created_at", ""),
+        recipientCount = json.optInt("recipient_count", 0),
+    )
 
     private fun parseGroupSummary(json: JSONObject): GroupSummary = GroupSummary(
         id = json.optString("id", ""),

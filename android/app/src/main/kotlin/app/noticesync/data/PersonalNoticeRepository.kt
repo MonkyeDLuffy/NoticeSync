@@ -12,6 +12,9 @@ class PersonalNoticeRepository(private val dao: PersonalNoticeDao) {
     fun observe(userId: String): Flow<List<PersonalNotice>> =
         dao.observeForUser(userId).map { entities -> entities.map { it.toModel() } }
 
+    suspend fun contains(userId: String, noticeId: String): Boolean =
+        dao.getById(noticeId, userId) != null
+
     suspend fun save(notice: PersonalNotice) {
         dao.upsert(notice.toEntity())
     }
