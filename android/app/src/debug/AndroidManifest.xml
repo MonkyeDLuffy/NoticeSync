@@ -1,21 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!--
-      Debug-only FileProvider used to exercise the real ACTION_SEND content-URI
-      path on a device without needing an external app (e.g. WhatsApp) to be
-      signed in. Not part of the release manifest.
-    -->
-    <application>
-        <provider
-            android:name="androidx.core.content.FileProvider"
-            android:authorities="${applicationId}.debugfiles"
-            android:exported="false"
-            android:grantUriPermissions="true">
-            <meta-data
-                android:name="android.support.FILE_PROVIDER_PATHS"
-                android:resource="@xml/debug_file_paths" />
-        </provider>
-    </application>
+    <!-- Debug-only cleartext allowance for a local Worker via `adb reverse`.
+         The shared FileProvider in the main manifest serves debug share URIs
+         under the debug applicationId automatically. -->
+    <application android:networkSecurityConfig="@xml/debug_network_security_config" />
 
 </manifest>

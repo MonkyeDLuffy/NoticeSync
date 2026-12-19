@@ -44,8 +44,12 @@ fun NoticeSyncApp(
     groupsViewModel: GroupsViewModel,
     pendingImport: PendingImport?,
     pendingNoticeId: String?,
+    pendingGroupId: String? = null,
+    pendingInviteCode: String? = null,
     onPendingImportConsumed: () -> Unit,
     onPendingNoticeConsumed: () -> Unit,
+    onPendingGroupConsumed: () -> Unit = {},
+    onPendingInviteConsumed: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val authState = authViewModel.state.observeAsState(AuthState.Checking).value
@@ -83,10 +87,24 @@ fun NoticeSyncApp(
         showSettingsMenu.value = false
         showGroups.value = false
         showInboxWithoutProfile.value = true
-        openNoticeId.value = noticeId
+        openNoticeId.value = null
         // Tapping a phone alert marks exactly that notice's inbox entry read.
         reminderViewModel.markNoticeReadFromNotification(noticeId)
-        onPendingNoticeConsumed()
+
+    }
+
+    // Open the relevant group when tapped from an "Added to a group" alert
+    // (cold or warm launch). GroupsScreen consumes the id after opening.
+    LaunchedEffect(pendingGroupId, authState) {
+        pendingGroupId ?: return@LaunchedEffect
+        if (authState !is AuthState.Authenticated) return@LaunchedEffect
+        if (!pendingNoticeId.isNullOrBlank()) return@LaunchedEffect
+        showProfileState.value = false
+        showInbox.value = false
+        showSettings.value = false
+        showSettingsMenu.value = false
+        openNoticeId.value = null
+        showGroups.value = true
     }
 
     LaunchedEffect(authState) {
@@ -166,6 +184,24 @@ fun NoticeSyncApp(
                         profileViewModel.loadProfile()
                     }
 
+                    // An invite link opened while signed out (or before
+                    // onboarding finished) waits here and opens the Groups
+                    // confirmation once auth + a complete profile are ready.
+                    LaunchedEffect(pendingInviteCode, authState, profileUi) {
+                        val code = pendingInviteCode ?: return@LaunchedEffect
+                        if (authState !is AuthState.Authenticated) return@LaunchedEffect
+                        if (profileUi !is ProfileUiState.Loaded) return@LaunchedEffect
+                        showInboxWithoutProfile.value = false
+                        showProfileState.value = false
+                        showInbox.value = false
+                        showSettings.value = false
+                        showSettingsMenu.value = false
+                        openNoticeId.value = null
+                        showGroups.value = true
+                        groupsViewModel.previewInvite(code)
+                        onPendingInviteConsumed()
+                    }
+
                     when {
                         profileUi is ProfileUiState.Loading -> LoadingIndicator(contentModifier)
                         showProfileState.value && profile != null -> {
@@ -195,6 +231,8 @@ fun NoticeSyncApp(
                             GroupsScreen(
                                 viewModel = groupsViewModel,
                                 onBack = { showGroups.value = false },
+                                openGroupId = pendingGroupId,
+                                onOpenGroupHandled = onPendingGroupConsumed,
                                 modifier = contentModifier.enterPage(),
                             )
                         }
@@ -205,7 +243,6 @@ fun NoticeSyncApp(
                                 pendingNoticeId = openNoticeId.value,
                                 onNoticeOpened = { noticeId ->
                                     openNoticeId.value = noticeId
-                                    onPendingNoticeConsumed()
                                     showInbox.value = false
                                 },
                                 onBack = { showInbox.value = false },
@@ -227,8 +264,11 @@ fun NoticeSyncApp(
                                 profile = profile,
                                 profileError = profileError,
                                 unreadCount = unreadCount,
-                                openNoticeId = openNoticeId.value,
-                                onOpenNoticeHandled = { openNoticeId.value = null },
+                                openNoticeId = pendingNoticeId ?: openNoticeId.value,
+                                onOpenNoticeHandled = {
+                                    openNoticeId.value = null
+                                    if (pendingNoticeId != null) onPendingNoticeConsumed()
+                                },
                                 onChooseFile = {
                                     fileLauncher.launch(
                                         arrayOf(

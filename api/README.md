@@ -159,3 +159,72 @@ It does not change the Worker, D1 schema, or shared-notice behavior:
 - All Phase 1–3 routes (`/health`, `GET/PUT /me`, `GET/POST/PUT /notices`) and
   the existing D1 data are preserved unchanged. Class-rep publishing continues
   to work exactly as before for clients that route to it.
+
+## Phase 6 — Admin sent history + FCM push events
+
+Migration `api/migrations/0005_admin_history_push.sql` (additive):
+
+- `group_notices.recipient_count` — recorded at send time, backfilled from
+  `notice_deliveries` for existing sends.
+- `device_tokens` — FCM registration tokens (one row per install token,
+  reassigned on account switch, deleted on sign-out or an invalid-token FCM
+  response).
+- `push_events` — durable event rows (`group_added` / `group_notice`) with
+  stable event ids and delivery status (`pending`, `sent`, `failed`,
+  `no_token`, `not_configured`).
+
+Routes (all authenticated with the caller's Supabase bearer token):
+
+- `GET /groups/:id/history` — group admin only; returns notices sent by the
+  **current admin** in that group, newest first, with title, audience,
+  send-to-all flag, send time, and stored recipient count. Omits body text.
+- `GET /groups/:id/history/:noticeId` — group admin and sender only; returns
+  full notice detail.
+- `POST /device-tokens` — upserts `{ token, platform? }` for the signed-in
+  account (a token reassigns to the newest account on the same device).
+- `DELETE /device-tokens?token=...` — removes the token only when owned by the
+  caller.
+
+Push behavior:
+
+- Adding a new member inserts `group-added:<groupId>:<userId>`; duplicate
+  membership requests return 409 and emit nothing.
+- Sending a new notice inserts `notice:<noticeId>:<recipientId>` for every
+  Worker-resolved recipient except the sender (Send-to-all delivery rows and
+  history's recorded count still include all resolved members).
+- Events are persisted before any FCM call and only newly inserted ids are
+  dispatched. Delivery uses FCM HTTP v1 data-only high-priority messages sent
+  with a service account; notice text/title is never included in the payload.
+- If `FCM_SERVICE_ACCOUNT_JSON` is not configured, events are marked
+  `not_configured` and API requests still succeed. `FCM_ENDPOINT` is an
+  optional test-only override for the local mock FCM server in
+  `api/test/groups-integration.test.mjs`.
+
+Firebase/FCM setup for Earth, including the Worker secret and device
+verification checklist, is in [`docs/FCM_SETUP.md`](../docs/FCM_SETUP.md).
+
+## Phase 7 — Group QR invites
+
+Migration `api/migrations/0006_group_invites.sql` (additive) adds
+`group_invites` with one active `code` per `group_id` (primary key), plus a
+`UNIQUE` index on `code`. Migration is applied locally and tested; remote
+application is pending Earth.
+
+Routes:
+
+- `POST /groups/:id/invite` — group admin only; returns the active `{ code }`,
+  generating one on first open (stable for subsequent opens).
+- `POST /groups/:id/invite/regenerate` — group admin only; replaces the active
+  code so the previous QR immediately returns `410` on preview/join.
+- `POST /invites/preview` — signed-in users; body `{ code }`; returns
+  `{ id, name, member, already_member }` or `410`; no-store.
+- `POST /invites/join` — signed-in users with a profile; body `{ code }`;
+  rechecks the active code at write time and inserts `role='member'` with
+  `audience_label=NULL`; repeat joins are idempotent; no `group_added` push
+  event is emitted; existing memberships/labels are untouched; no-store.
+- `GET /.well-known/assetlinks.json` — public Android App Links statement for
+  release package `app.noticesync` and the release signing certificate.
+- `GET /join` — public invite landing page with the custom-scheme handoff.
+
+Setup, signing/domain configuration, debug caveat, and verification checklist
+are in [`docs/QR_INVITES.md`](../docs/QR_INVITES.md).

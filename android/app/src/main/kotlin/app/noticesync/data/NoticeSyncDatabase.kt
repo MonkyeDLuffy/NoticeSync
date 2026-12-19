@@ -18,8 +18,9 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         WhatsAppSeenMessageEntity::class,
         ProfileContextEntity::class,
         GroupInboxStateEntity::class,
+        PushEventStateEntity::class,
     ],
-    version = 8,
+    version = 9,
     exportSchema = false,
 )
 abstract class NoticeSyncDatabase : RoomDatabase() {
@@ -141,7 +142,7 @@ abstract class NoticeSyncDatabase : RoomDatabase() {
                     NoticeSyncDatabase::class.java,
                     "noticesync-inbox.db",
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
                     .build().also { instance = it }
             }
         }
@@ -232,6 +233,29 @@ private val MIGRATION_6_7 = object : Migration(6, 7) {
 
 // Pause WhatsApp Auto-sync permanently and add idempotent group-inbox sync
 // tracking. Previously imported notices and all other local data are preserved.
+// Adds stable push-event dedupe tracking. Existing notices and sync state are
+// preserved; Firebase itself remains optional until configured.
+private val MIGRATION_8_9 = object : Migration(8, 9) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `push_event_state` (
+                `userId` TEXT NOT NULL,
+                `eventId` TEXT NOT NULL,
+                `type` TEXT NOT NULL,
+                `groupId` TEXT,
+                `noticeId` TEXT,
+                `receivedAt` INTEGER NOT NULL,
+                PRIMARY KEY(`userId`, `eventId`)
+            )
+            """.trimIndent(),
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_push_event_state_userId` ON `push_event_state` (`userId`)",
+        )
+    }
+}
+
 private val MIGRATION_7_8 = object : Migration(7, 8) {
     override fun migrate(db: SupportSQLiteDatabase) {
         db.execSQL(

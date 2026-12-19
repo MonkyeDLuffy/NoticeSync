@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
-import { generateKeyPair, exportJWK, SignJWT } from "jose";
+import { generateKeyPair, exportJWK, exportPKCS8, SignJWT } from "jose";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const apiDir = path.resolve(__dirname, "..");
@@ -65,6 +65,10 @@ function profileBody(username, extra = {}) {
 let privateKey;
 let jwksServer;
 let worker;
+const fcmPort = 18789;
+let fcmServer;
+const fcmRequests = [];
+const fcmInvalidTokens = new Set(["bad-token"]);
 
 function findSqliteFile(dir) {
   for (const entry of readdirSync(dir)) {
@@ -97,6 +101,54 @@ async function main() {
     }
   });
   await new Promise((resolve) => jwksServer.listen(jwksPort, "127.0.0.1", resolve));
+
+  // 1b. Local mock FCM OAuth token + messages:send endpoints.
+  const rsaPair = await generateKeyPair("RS256", { extractable: true });
+  const privatePem = await exportPKCS8(rsaPair.privateKey);
+  const serviceAccount = {
+    project_id: "noticesync-test",
+    client_email: "fcm-test@noticesync-test.iam.gserviceaccount.com",
+    private_key: privatePem,
+    token_uri: `http://127.0.0.1:${fcmPort}/token`,
+  };
+  fcmServer = http.createServer((request, response) => {
+    let raw = "";
+    request.on("data", (chunk) => (raw += chunk));
+    request.on("end", () => {
+      if (request.url === "/token" && request.method === "POST") {
+        response.writeHead(200, { "Content-Type": "application/json" });
+        response.end(
+          JSON.stringify({ access_token: "test-fcm-access", expires_in: 3600 }),
+        );
+        return;
+      }
+      if (request.url === "/send" && request.method === "POST") {
+        let parsed = null;
+        try {
+          parsed = JSON.parse(raw);
+        } catch {
+          parsed = null;
+        }
+        const token = parsed?.message?.token;
+        if (!token || fcmInvalidTokens.has(token)) {
+          response.writeHead(404, { "Content-Type": "application/json" });
+          response.end(JSON.stringify({ error: { status: "UNREGISTERED" } }));
+          return;
+        }
+        fcmRequests.push(parsed);
+        response.writeHead(200, { "Content-Type": "application/json" });
+        response.end(
+          JSON.stringify({
+            name: `projects/noticesync-test/messages/${fcmRequests.length}`,
+          }),
+        );
+        return;
+      }
+      response.writeHead(404);
+      response.end("not found");
+    });
+  });
+  await new Promise((resolve) => fcmServer.listen(fcmPort, "127.0.0.1", resolve));
 
   // 2. Apply migrations to a throwaway local D1 database.
   const migrate = spawnSync(
@@ -155,6 +207,10 @@ async function main() {
       `SUPABASE_URL:http://127.0.0.1:${jwksPort}`,
       "--var",
       `SUPABASE_JWT_ISSUER:${issuer}`,
+      "--var",
+      `FCM_SERVICE_ACCOUNT_JSON:${JSON.stringify(serviceAccount)}`,
+      "--var",
+      `FCM_ENDPOINT:http://127.0.0.1:${fcmPort}/send`,
     ],
     { cwd: apiDir, stdio: ["ignore", "pipe", "pipe"] },
   );
@@ -182,10 +238,14 @@ async function main() {
   const bobId = "bob-user";
   const carolId = "carol-user";
   const daveId = "dave-user";
+  const erinId = "erin-user";
+  const frankId = "frank-user";
   const adminToken = await tokenFor(adminId);
   const bobToken = await tokenFor(bobId);
   const carolToken = await tokenFor(carolId);
   const daveToken = await tokenFor(daveId);
+  const erinToken = await tokenFor(erinId);
+  const frankToken = await tokenFor(frankId);
   const legacyToken = await tokenFor("legacy-user");
 
   console.log("\nNID + profile");
@@ -211,6 +271,10 @@ async function main() {
   r = await req("PUT", "/me", daveToken, profileBody("Dave"));
   const daveNid = r.data.profile.nid;
   check(r.status === 200 && !!daveNid, "Dave profile created with NID");
+  r = await req("PUT", "/me", erinToken, profileBody("Erin"));
+  check(r.status === 200 && !!r.data.profile.nid, "Erin profile created with NID");
+  r = await req("PUT", "/me", frankToken, profileBody("Frank"));
+  check(r.status === 200 && !!r.data.profile.nid, "Frank profile created with NID");
   const allNids = [legacyNid, adminNid, bobNid, carolNid, daveNid];
   check(new Set(allNids).size === allNids.length, "Issued NIDs are unique");
 
@@ -460,6 +524,364 @@ async function main() {
   });
   check(r.status === 200 && r.data.recipient_count === 1, "Promoted admin can target their labeled audience", JSON.stringify(r.data));
 
+  console.log("\nAdmin sent history");
+  r = await req("GET", `/groups/${groupId}/history`, adminToken);
+  const adminHistory = r.data?.notices ?? [];
+  check(r.status === 200 && adminHistory.length === 3, "Admin history lists prior sends by this admin", JSON.stringify(r.data));
+  const historyTitles = adminHistory.map((n) => n.title);
+  check(
+    ["Practical exam", "Holiday", "Group A lab"].every((t) => historyTitles.includes(t)),
+    "Admin history includes prior targeted and Send-to-all notices",
+  );
+  check(
+    adminHistory.every((n, i) => i === 0 || String(adminHistory[i - 1].created_at) >= String(n.created_at)),
+    "Admin history is ordered newest first",
+  );
+  const histExam = adminHistory.find((n) => n.id === targetNoticeId);
+  const histAll = adminHistory.find((n) => n.id === allNoticeId);
+  check(histExam?.recipient_count === 1 && histAll?.recipient_count === 3, "History shows recipient counts recorded at send time", JSON.stringify({ exam: histExam?.recipient_count, all: histAll?.recipient_count }));
+  check(histAll?.send_to_all === true && histAll?.audience_label === null, "Send-to-all history is labeled accurately (no stale label)");
+  check(histExam?.send_to_all === false && histExam?.audience_label === "Group B/2", "Targeted history keeps its audience label");
+  check(histExam?.body === undefined, "History list omits full body until detail is requested");
+
+  r = await req("GET", `/groups/${groupId}/history`, bobToken);
+  check(
+    r.status === 200 &&
+      r.data.notices.length === 1 &&
+      r.data.notices[0].title === "From Bob",
+    "Second admin sees only their own sends in the same group",
+    JSON.stringify(r.data),
+  );
+  r = await req("GET", `/groups/${groupId}/history`, carolToken);
+  check(r.status === 403, "Plain member cannot access admin history (403)");
+  r = await req("GET", `/groups/${groupId}/history`, daveToken);
+  check(r.status === 403, "Non-member cannot access admin history (403)");
+  r = await req("GET", `/groups/${groupId}/history`, null);
+  check(r.status === 401, "Admin history requires authentication (401)");
+
+  r = await req("GET", `/groups/${groupId}/history/${targetNoticeId}`, adminToken);
+  check(
+    r.status === 200 &&
+      r.data.notice.id === targetNoticeId &&
+      r.data.notice.body.includes("Practical exam") &&
+      r.data.notice.recipient_count === 1,
+    "Admin can open sent-notice detail with full body",
+    JSON.stringify(r.data),
+  );
+  r = await req("GET", `/groups/${groupId}/history/${targetNoticeId}`, bobToken);
+  check(r.status === 404, "Another admin cannot read a colleague's sent-notice detail (404)");
+  r = await req("GET", `/groups/${groupId}/history/${targetNoticeId}`, carolToken);
+  check(r.status === 403, "Member cannot open sent-notice detail (403)");
+
+  r = await req("POST", "/groups", bobToken, { name: "Second Group" });
+  const secondGroupId = r.data?.group?.id;
+  check(r.status === 200 && !!secondGroupId, "Second admin creates a separate group");
+  r = await req("POST", `/groups/${secondGroupId}/notices`, bobToken, {
+    client_key: "bob-second-group-1",
+    title: "Second group only",
+    body: "Only for the second group.",
+    send_to_all: true,
+  });
+  check(r.status === 200 && r.data.recipient_count === 1, "Second group send resolves its own members");
+  r = await req("GET", `/groups/${groupId}/history`, adminToken);
+  check(r.data.notices.length === 3 && !r.data.notices.some((n) => n.title === "Second group only"), "First group history is isolated from the second group");
+  r = await req("GET", `/groups/${secondGroupId}/history`, bobToken);
+  check(r.status === 200 && r.data.notices.length === 1 && r.data.notices[0].title === "Second group only", "Second group has its own admin history");
+  r = await req("GET", `/groups/${secondGroupId}/history`, adminToken);
+  check(r.status === 403, "Admin of another group cannot read this group's history");
+
+  console.log("\nGroup QR invites");
+  r = await req("GET", "/.well-known/assetlinks.json", null);
+  check(
+    r.status === 200 &&
+      Array.isArray(r.data) &&
+      r.data[0]?.target?.package_name === "app.noticesync" &&
+      r.data[0]?.target?.sha256_cert_fingerprints?.some((fp) =>
+        /^([0-9A-F]{2}:){31}[0-9A-F]{2}$/.test(fp),
+      ),
+    "App Links assetlinks.json serves the production package and signing fingerprint",
+    JSON.stringify(r.data),
+  );
+  r = await req("GET", "/join", null);
+  check(
+    r.status === 200 &&
+      typeof r.data === "string" &&
+      r.data.includes("noticesync://join") === false &&
+      r.data.includes("package=app.noticesync"),
+    "Invite landing page explains the app handoff",
+  );
+
+  r = await req("POST", `/groups/${groupId}/invite`, null);
+  check(r.status === 401, "Admin invite fetch requires authentication (401)");
+  r = await req("POST", `/groups/${groupId}/invite/regenerate`, null);
+  check(r.status === 401, "Admin invite rotation requires authentication (401)");
+  r = await req("POST", `/groups/${groupId}/invite`, carolToken);
+  check(r.status === 403, "Plain member cannot fetch the group invite (403)", `${r.status}`);
+  r = await req("POST", `/groups/${groupId}/invite/regenerate`, carolToken);
+  check(r.status === 403, "Plain member cannot rotate the group invite (403)", `${r.status}`);
+  r = await req("POST", `/groups/${groupId}/invite`, daveToken);
+  check(r.status === 403, "Non-member cannot fetch the group invite (403)", `${r.status}`);
+  r = await req("POST", `/groups/${groupId}/invite/regenerate`, daveToken);
+  check(r.status === 403, "Non-member cannot rotate the group invite (403)", `${r.status}`);
+
+  r = await req("POST", `/groups/${groupId}/invite`, adminToken);
+  const invite1 = r.data?.code;
+  check(
+    r.status === 200 && typeof invite1 === "string" && /^[a-f0-9]{32}$/.test(invite1),
+    "Admin generates a 128-bit hex invite on demand",
+    JSON.stringify(r.data),
+  );
+  r = await req("POST", `/groups/${groupId}/invite`, adminToken);
+  check(r.status === 200 && r.data?.code === invite1, "Reopening invite returns the same active code");
+  const storedInvite = db.prepare("SELECT code FROM group_invites WHERE group_id = ?").get(groupId);
+  check(storedInvite?.code === invite1, "D1 stores exactly one active invite for the group");
+  check(db.prepare("SELECT COUNT(*) AS c FROM group_invites WHERE group_id = ?").get(groupId).c === 1, "Only one invite row exists per group");
+
+  r = await req("POST", "/invites/preview", null, { code: invite1 });
+  check(r.status === 401, "Invite preview requires authentication (401)");
+  r = await req("POST", "/invites/preview", daveToken, { code: "not-a-code" });
+  check(r.status === 400, "Malformed invite code is rejected (400)");
+  r = await req("POST", "/invites/preview", daveToken, { code: "0".repeat(32) });
+  check(r.status === 410, "Unknown invite code is rejected as no longer valid (410)");
+  r = await req("POST", "/invites/preview", daveToken, { code: invite1 });
+  check(
+    r.status === 200 &&
+      r.data?.id === groupId &&
+      r.data?.name === "CSE 2026" &&
+      r.data?.member === false &&
+      r.data?.already_member === false,
+    "Invite preview resolves the group name for a non-member",
+    JSON.stringify(r.data),
+  );
+  r = await req("POST", "/invites/join", null, { code: invite1 });
+  check(r.status === 401, "Invite join requires authentication (401)");
+  r = await req("POST", "/invites/join", daveToken, { code: "f".repeat(32) });
+  check(r.status === 410, "Unknown invite code cannot be joined (410)");
+
+  // A preview taken before rotation must not authorize a join after rotation.
+  r = await req("POST", "/invites/preview", erinToken, { code: invite1 });
+  check(r.status === 200 && r.data?.member === false, "Erin previews the invite before rotation");
+  const membersBeforeJoin = db.prepare("SELECT COUNT(*) AS c FROM group_members WHERE group_id = ?").get(groupId).c;
+  r = await req("POST", `/groups/${groupId}/invite/regenerate`, adminToken);
+  const invite2 = r.data?.code;
+  check(
+    r.status === 200 && typeof invite2 === "string" && /^[a-f0-9]{32}$/.test(invite2) && invite2 !== invite1,
+    "Admin rotation replaces the invite code",
+    JSON.stringify(r.data),
+  );
+  r = await req("POST", "/invites/preview", erinToken, { code: invite1 });
+  check(r.status === 410, "Old invite preview fails after rotation (410)");
+  r = await req("POST", "/invites/join", erinToken, { code: invite1 });
+  check(r.status === 410, "Join with old code fails even after earlier preview (410)", `${r.status}`);
+  check(
+    !db.prepare("SELECT 1 AS present FROM group_members WHERE group_id = ? AND user_id = ?").get(groupId, erinId),
+    "Stale invite join does not create a membership",
+  );
+  check(
+    db.prepare("SELECT COUNT(*) AS c FROM group_members WHERE group_id = ?").get(groupId).c === membersBeforeJoin,
+    "Rotation does not remove or duplicate existing memberships",
+  );
+  check(
+    db.prepare("SELECT code FROM group_invites WHERE group_id = ?").get(groupId)?.code === invite2,
+    "Rotation overwrites the single active invite row",
+  );
+
+  // New invite works for a new member and joins as a regular member.
+  r = await req("POST", "/invites/preview", frankToken, { code: invite2 });
+  check(
+    r.status === 200 && r.data?.name === "CSE 2026" && r.data?.already_member === false,
+    "New invite preview works after rotation",
+    JSON.stringify(r.data),
+  );
+  r = await req("POST", "/invites/join", frankToken, { code: invite2 });
+  check(
+    r.status === 200 && r.data?.member === true && r.data?.already_member === false && r.data?.name === "CSE 2026",
+    "New invite joins a student as a regular member",
+    JSON.stringify(r.data),
+  );
+  const frankRow = db.prepare(
+    "SELECT role, audience_label FROM group_members WHERE group_id = ? AND user_id = ?",
+  ).get(groupId, frankId);
+  check(
+    frankRow?.role === "member" && frankRow?.audience_label === null,
+    "QR join grants only regular membership and no audience label",
+    JSON.stringify(frankRow),
+  );
+  r = await req("POST", "/invites/join", frankToken, { code: invite2 });
+  check(
+    r.status === 200 && r.data?.member === true && r.data?.already_member === true,
+    "Repeat invite join is idempotent and reports already joined",
+    JSON.stringify(r.data),
+  );
+  check(
+    db.prepare("SELECT COUNT(*) AS c FROM group_members WHERE group_id = ? AND user_id = ?").get(groupId, frankId).c === 1,
+    "Repeat join creates no duplicate membership",
+  );
+  check(
+    db.prepare("SELECT COUNT(*) AS c FROM push_events WHERE id = ?").get(`group-added:${groupId}:${frankId}`).c === 0,
+    "Self-join via QR does not emit an Added-to-group push event",
+  );
+  r = await req("GET", "/groups", frankToken);
+  check(
+    r.status === 200 &&
+      r.data.groups.length === 1 &&
+      r.data.groups[0].id === groupId &&
+      r.data.groups[0].role === "member",
+    "QR-joined member sees the group with member role",
+    JSON.stringify(r.data),
+  );
+  r = await req("GET", `/groups/${groupId}/history`, frankToken);
+  check(r.status === 403, "QR-joined member cannot access admin history (403)");
+  r = await req("POST", `/groups/${groupId}/invite/regenerate`, frankToken);
+  check(r.status === 403, "QR-joined member cannot rotate the invite (403)");
+
+  // Existing admin membership/label survives an idempotent join.
+  r = await req("POST", "/invites/join", bobToken, { code: invite2 });
+  check(
+    r.status === 200 && r.data?.already_member === true,
+    "Existing admin joining by QR is idempotent",
+    JSON.stringify(r.data),
+  );
+  r = await req("GET", `/groups/${groupId}`, adminToken);
+  const bobAfterJoin = r.data?.group?.members?.find((m) => m.user_id === bobId);
+  check(
+    bobAfterJoin?.role === "admin" && bobAfterJoin?.audience_label === "Group B/2",
+    "QR join does not demote or relabel existing members",
+    JSON.stringify(bobAfterJoin),
+  );
+  r = await req("GET", `/groups/${groupId}`, carolToken);
+  check(r.status === 200 && r.data?.group?.role === "member", "Existing member still has access after rotation");
+
+  console.log("\nDevice tokens and FCM push");
+  r = await req("POST", "/device-tokens", null, { token: "bob-token" });
+  check(r.status === 401, "Device token registration requires authentication");
+  r = await req("POST", "/device-tokens", bobToken, { token: "bob-token", platform: "android" });
+  check(r.status === 200 && r.data?.ok === true, "Authenticated device token registration succeeds");
+  let tokenRow = db.prepare("SELECT user_id FROM device_tokens WHERE token = ?").get("bob-token");
+  check(tokenRow?.user_id === bobId, "Registered token is stored for the signed-in account");
+  r = await req("POST", "/device-tokens", adminToken, { token: "bob-token" });
+  tokenRow = db.prepare("SELECT user_id FROM device_tokens WHERE token = ?").get("bob-token");
+  check(r.status === 200 && tokenRow?.user_id === adminId, "Registering the same token reassigns it on account switch");
+  r = await req("POST", "/device-tokens", bobToken, { token: "bob-token" });
+  tokenRow = db.prepare("SELECT user_id FROM device_tokens WHERE token = ?").get("bob-token");
+  check(r.status === 200 && tokenRow?.user_id === bobId, "Token can be reassigned back to the original account");
+
+  await req("POST", "/device-tokens", carolToken, { token: "carol-token" });
+  await req("POST", "/device-tokens", daveToken, { token: "bad-token" });
+  await req("POST", "/device-tokens", legacyToken, { token: "legacy-token" });
+
+  // Membership addition emits one group_added event; invalid token is removed.
+  r = await req("POST", `/groups/${groupId}/members`, adminToken, { identifier: "@Dave" });
+  check(r.status === 200, "Dave is newly added to the first group", JSON.stringify(r.data));
+  let eventRow = db.prepare("SELECT * FROM push_events WHERE id = ?").get(`group-added:${groupId}:${daveId}`);
+  check(eventRow?.type === "group_added" && eventRow?.status === "failed", "Membership push event is persisted and failed invalid-token send recorded", JSON.stringify(eventRow));
+  check(!db.prepare("SELECT 1 AS present FROM device_tokens WHERE token = ?").get("bad-token"), "Invalid FCM token is deleted after UNREGISTERED response");
+  check(fcmRequests.length === 0, "No push request is counted for an invalid token");
+
+  r = await req("POST", `/groups/${groupId}/members`, adminToken, { identifier: "@legacy_user" });
+  check(r.status === 200, "Legacy user is newly added to the first group");
+  const addedPush = fcmRequests[fcmRequests.length - 1];
+  check(
+    addedPush?.message?.token === "legacy-token" &&
+      addedPush?.message?.data?.type === "group_added" &&
+      addedPush?.message?.data?.group_id === groupId &&
+      typeof addedPush?.message?.data?.event_id === "string",
+    "New membership sends group_added push with stable event id and group id",
+    JSON.stringify(addedPush),
+  );
+  eventRow = db.prepare("SELECT * FROM push_events WHERE id = ?").get(`group-added:${groupId}:legacy-user`);
+  check(eventRow?.status === "sent" && !!eventRow?.sent_at, "Successfully dispatched membership event is marked sent");
+  const pushCountAfterAdd = fcmRequests.length;
+  r = await req("POST", `/groups/${groupId}/members`, adminToken, { identifier: "@legacy_user" });
+  check(r.status === 409 && fcmRequests.length === pushCountAfterAdd, "Re-adding an existing member does not emit another push event");
+
+  // New group notice pushes only Worker-resolved recipients (not the sender).
+  await req("POST", "/device-tokens", daveToken, { token: "dave-token" });
+  const beforeNoticePush = fcmRequests.length;
+  const pushNoticeReq = {
+    client_key: "push-notice-1",
+    title: "Secret exam title",
+    body: "Sensitive body text",
+    audience_label: "Group B/2",
+    send_to_all: false,
+  };
+  r = await req("POST", `/groups/${groupId}/notices`, adminToken, pushNoticeReq);
+  const pushNoticeId = r.data?.notice?.id;
+  check(r.status === 200 && r.data.recipient_count === 1, "Push test targeted notice resolves one recipient");
+  check(fcmRequests.length === beforeNoticePush + 1, "Targeted notice sends exactly one push to its resolved recipient");
+  const noticePush = fcmRequests[fcmRequests.length - 1];
+  check(
+    noticePush?.message?.token === "bob-token" &&
+      noticePush?.message?.data?.type === "group_notice" &&
+      noticePush?.message?.data?.notice_id === pushNoticeId &&
+      typeof noticePush?.message?.data?.event_id === "string",
+    "Notice push carries event id, type, group id, and notice id",
+    JSON.stringify(noticePush),
+  );
+  const noticePayloadText = JSON.stringify(noticePush);
+  check(
+    !noticePayloadText.includes("Secret exam title") &&
+      !noticePayloadText.includes("Sensitive body text"),
+    "Notice title/body text is not included in the push payload",
+  );
+  check(!("notification" in (noticePush?.message ?? {})), "Notice push is data-only (client fetches details via API)");
+  eventRow = db.prepare("SELECT * FROM push_events WHERE id = ?").get(`notice:${pushNoticeId}:${bobId}`);
+  check(eventRow?.status === "sent" && eventRow?.notice_id === pushNoticeId, "Notice push event is persisted and marked sent");
+  const pushNoticeEvents = db.prepare("SELECT COUNT(*) AS c FROM push_events WHERE notice_id = ?").get(pushNoticeId).c;
+
+  // Send replay must not duplicate push events or FCM sends.
+  const requestsBeforeReplay = fcmRequests.length;
+  r = await req("POST", `/groups/${groupId}/notices`, adminToken, pushNoticeReq);
+  check(
+    r.status === 200 &&
+      r.data.idempotent === true &&
+      r.data.recipient_count === 1 &&
+      fcmRequests.length === requestsBeforeReplay &&
+      db.prepare("SELECT COUNT(*) AS c FROM push_events WHERE notice_id = ?").get(pushNoticeId).c === pushNoticeEvents,
+    "Notice send replay creates no duplicate push events or FCM sends",
+  );
+
+  // Send-to-all excludes the sender from push but keeps all delivery rows.
+  const beforeSendAllPush = fcmRequests.length;
+  r = await req("POST", `/groups/${groupId}/notices`, adminToken, {
+    client_key: "push-send-all-1",
+    title: "All hands",
+    body: "Whole group notice.",
+    send_to_all: true,
+  });
+  const pushAllId = r.data?.notice?.id;
+  const allEventCount = db.prepare("SELECT COUNT(*) AS c FROM push_events WHERE notice_id = ?").get(pushAllId).c;
+  check(
+    r.status === 200 &&
+      r.data.recipient_count === 6 &&
+      allEventCount === 5 &&
+      fcmRequests.length === beforeSendAllPush + 4,
+    "Send-to-all pushes resolved recipients except the sender",
+    JSON.stringify({ recipient_count: r.data?.recipient_count, allEventCount, delta: fcmRequests.length - beforeSendAllPush }),
+  );
+
+  // Unregister authorization and no-token event status.
+  r = await req("DELETE", "/device-tokens?token=bob-token", adminToken);
+  check(r.status === 200 && r.data.removed === false, "Another account cannot unregister Bob's device token");
+  r = await req("DELETE", "/device-tokens?token=bob-token", bobToken);
+  check(r.status === 200 && r.data.removed === true, "Signed-in account can unregister its own device token");
+  const beforeNoTokenSend = fcmRequests.length;
+  r = await req("POST", `/groups/${groupId}/notices`, adminToken, {
+    client_key: "push-notice-nobob",
+    title: "No device",
+    body: "Bob has no token.",
+    audience_label: "Group B/2",
+    send_to_all: false,
+  });
+  const noTokenNoticeId = r.data?.notice?.id;
+  eventRow = db.prepare("SELECT * FROM push_events WHERE id = ?").get(`notice:${noTokenNoticeId}:${bobId}`);
+  check(
+    r.status === 200 &&
+      eventRow?.status === "no_token" &&
+      fcmRequests.length === beforeNoTokenSend,
+    "Event is still persisted with no_token when the recipient has no registered device",
+  );
+
   // Unauthenticated checks.
   r = await req("GET", "/groups", null);
   check(r.status === 401, "Groups require authentication");
@@ -495,6 +917,7 @@ try {
 } finally {
   if (worker) worker.kill("SIGTERM");
   if (jwksServer) jwksServer.close();
+  if (fcmServer) fcmServer.close();
   try {
     rmSync(persistDir, { recursive: true, force: true });
   } catch {

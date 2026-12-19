@@ -28,6 +28,7 @@ class AuthViewModel(
     application: Application,
     private val authRepository: AuthRepository,
     private val sessionStore: SessionStore,
+    private val pushTokenManager: PushTokenManager,
 ) : AndroidViewModel(application) {
 
     private val _state = MutableLiveData<AuthState>(AuthState.Checking)
@@ -47,6 +48,7 @@ class AuthViewModel(
         viewModelScope.launch {
             if (sessionStore.hasValidSession) {
                 _state.value = AuthState.Authenticated
+                pushTokenManager.registerCurrent()
             } else {
                 _state.value = AuthState.Unauthenticated
             }
@@ -72,6 +74,7 @@ class AuthViewModel(
                         expiresInSeconds = outcome.expiresInSeconds,
                     )
                     _state.value = AuthState.Authenticated
+                    pushTokenManager.registerCurrent()
                 }
                 is AuthResult.SignUpComplete -> {
                     _state.value = AuthState.Unauthenticated
@@ -103,6 +106,7 @@ class AuthViewModel(
                         expiresInSeconds = outcome.expiresInSeconds,
                     )
                     _state.value = AuthState.Authenticated
+                    pushTokenManager.registerCurrent()
                 }
                 is AuthResult.Error -> {
                     _error.value = outcome.message
@@ -121,6 +125,8 @@ class AuthViewModel(
     fun logout() {
         val accessToken = sessionStore.accessToken ?: ""
         viewModelScope.launch {
+            // Unregister the device token while the session is still valid.
+            pushTokenManager.unregisterCurrent()
             authRepository.logout(accessToken)
             sessionStore.clearSession()
             _state.value = AuthState.Unauthenticated

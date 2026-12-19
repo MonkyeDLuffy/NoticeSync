@@ -93,6 +93,14 @@ class PersonalInboxViewModel(
         refreshUser()
     }
 
+    // Both reminder and group alerts are posted after the local row is saved.
+    // A resumed StateFlow can still replay the list from before that write.
+    suspend fun hasNotice(id: String): Boolean {
+        refreshUser()
+        val userId = _userId.value ?: return false
+        return personalNoticeRepository.contains(userId, id)
+    }
+
     /** Picks up the signed-in user after session restore/login/logout. */
     fun refreshUser() {
         val current = sessionStore.userId?.takeIf { it.isNotBlank() }

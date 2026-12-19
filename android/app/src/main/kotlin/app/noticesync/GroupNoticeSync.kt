@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -208,13 +209,15 @@ class GroupNoticeSyncer(
                 newCount += 1
                 try {
                     reminderRepository.addInboxEntry(local, now)
-                } catch (_: Exception) {
+                } catch (e: Exception) {
                     // The notice itself is saved; an inbox-entry failure must not duplicate it.
+                    Log.w(TAG, "Could not add inbox entry for ${local.id}", e)
                 }
                 try {
                     reminderRepository.scheduleNoticeReminders(local)
-                } catch (_: Exception) {
+                } catch (e: Exception) {
                     // Reminder scheduling is best-effort after durable inbox save.
+                    Log.w(TAG, "Could not schedule reminders for ${local.id}", e)
                 }
                 try {
                     GroupNoticeNotifier.notify(appContext, local)
@@ -235,6 +238,8 @@ class GroupNoticeSyncer(
     }
 
     companion object {
+        private const val TAG = "GroupNoticeSync"
+
         /** Serializes foreground + background syncs across process-local instances. */
         private val syncMutex = Mutex()
 

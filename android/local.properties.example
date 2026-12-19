@@ -12,3 +12,17 @@
 API_BASE_URL=
 SUPABASE_URL=
 SUPABASE_ANON_KEY=
+
+# Optional public HTTPS base URL encoded in admin group invite QR codes.
+# Must match the Android App Links host in AndroidManifest.xml. Defaults to:
+#   INVITE_BASE_URL=https://noticesync.animetoonsekai.workers.dev
+# Can also be overridden per build with -PINVITE_BASE_URL=https://...
+INVITE_BASE_URL=
+
+# Optional Firebase Cloud Messaging client config (see docs/FCM_SETUP.md).
+# Leave blank to run without push; WorkManager sync still works.
+# FCM_PROJECT_ID=
+# FCM_APPLICATION_ID=            # release app (app.noticesync)
+# FCM_APPLICATION_ID_DEBUG=      # debug app (app.noticesync.debug)
+# FCM_API_KEY=
+# FCM_SENDER_ID=

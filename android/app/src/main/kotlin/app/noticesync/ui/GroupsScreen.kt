@@ -3,6 +3,8 @@ package app.noticesync.ui
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -10,6 +12,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -53,16 +56,26 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import app.noticesync.GroupsViewModel
+import app.noticesync.GroupHistoryUiState
+import app.noticesync.InviteQrUiState
+import app.noticesync.JoinInviteUiState
+import app.noticesync.NoticeDateHelper
 import app.noticesync.data.GroupDetail
+import app.noticesync.data.GroupHistoryDetail
+import app.noticesync.data.GroupHistoryEntry
 import app.noticesync.data.GroupLabel
 import app.noticesync.data.GroupMember
 import app.noticesync.data.GroupSummary
+import app.noticesync.data.QrImageStore
 
 private enum class ManageMode { ADD_MEMBER, MEMBERS, LABELS }
 
@@ -77,6 +90,8 @@ private data class ManageDialogState(
 fun GroupsScreen(
     viewModel: GroupsViewModel,
     onBack: () -> Unit,
+    openGroupId: String? = null,
+    onOpenGroupHandled: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val groups by viewModel.groups.collectAsState()
@@ -88,15 +103,42 @@ fun GroupsScreen(
     val manageBusy by viewModel.manageBusy.collectAsState()
     val manageError by viewModel.manageError.collectAsState()
     val sendState by viewModel.sendState.collectAsState()
+    val historyState by viewModel.historyState.collectAsState()
+    val inviteQrState by viewModel.inviteQr.collectAsState()
+    val joinInviteState by viewModel.joinInvite.collectAsState()
 
     val snackbarHostState = remember { SnackbarHostState() }
     var showCreateDialog by remember { mutableStateOf(false) }
+    var showJoinOptions by remember { mutableStateOf(false) }
     var manageDialog by remember { mutableStateOf<ManageDialogState?>(null) }
+    val context = LocalContext.current
 
     val sendPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri != null) viewModel.importSendUri(uri)
+    }
+    val inviteImagePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) viewModel.decodeInviteImage(uri)
+    }
+    val launchScanner: () -> Unit = {
+        val activity = context.findActivity()
+        if (activity == null) {
+            viewModel.showMessage("Could not open the camera scanner. Use Choose image instead.")
+        } else {
+            launchInviteScanner(
+                activity = activity,
+                onPayload = { raw -> viewModel.handleInviteScanPayload(raw) },
+                onFailure = { message ->
+                    viewModel.showMessage(
+                        "Could not start the QR scanner: $message Use Choose image instead.",
+                    )
+                },
+                onCancel = {},
+            )
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -116,6 +158,18 @@ fun GroupsScreen(
     val openManage: (GroupSummary, ManageMode) -> Unit = { group, mode ->
         viewModel.loadManageGroup(group.id)
         manageDialog = ManageDialogState(group.id, group.name, mode)
+    }
+
+    LaunchedEffect(openGroupId) {
+        val target = openGroupId ?: return@LaunchedEffect
+        manageDialog = null
+        val group = viewModel.openLinkedGroup(target)
+        if (group == null) {
+            snackbarHostState.showSnackbar("Could not open this group. Check your connection or access.")
+            onOpenGroupHandled()
+        } else {
+            manageDialog = ManageDialogState(group.id, group.name, ManageMode.MEMBERS)
+        }
     }
 
     Scaffold(
@@ -166,6 +220,34 @@ fun GroupsScreen(
                         Icon(Icons.Default.Add, null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(4.dp))
                         Text("New group")
+                    }
+                }
+            }
+
+            item {
+                GlassCard(Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = "Join a group",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = "Scan or choose a QR code shared by a group admin.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        GlassOutline(onClick = { showJoinOptions = true }) {
+                            Text("Join via QR")
+                        }
                     }
                 }
             }
@@ -231,6 +313,8 @@ fun GroupsScreen(
                         GroupCard(
                             group = group,
                             onSend = { viewModel.openSend(group.id, group.name) },
+                            onHistory = { viewModel.openHistory(group.id, group.name) },
+                            onInviteQr = { viewModel.openInviteQr(group.id, group.name) },
                             onManage = { mode -> openManage(group, mode) },
                         )
                     }
@@ -263,20 +347,25 @@ fun GroupsScreen(
                 },
                 onDismiss = closeManage,
             )
-            ManageMode.MEMBERS -> MembersDialog(
-                groupName = md.groupName,
-                detail = manageGroup,
-                loading = manageLoading,
-                busy = manageBusy,
-                error = manageError,
-                onSetLabel = { userId, label ->
-                    viewModel.setMemberLabel(md.groupId, userId, label)
-                },
-                onPromote = { userId ->
-                    viewModel.promoteMember(md.groupId, userId)
-                },
-                onDismiss = closeManage,
-            )
+            ManageMode.MEMBERS -> {
+                if (openGroupId == md.groupId && manageGroup?.id == md.groupId) {
+                    LaunchedEffect(openGroupId) { onOpenGroupHandled() }
+                }
+                MembersDialog(
+                    groupName = md.groupName,
+                    detail = manageGroup,
+                    loading = manageLoading,
+                    busy = manageBusy,
+                    error = manageError,
+                    onSetLabel = { userId, label ->
+                        viewModel.setMemberLabel(md.groupId, userId, label)
+                    },
+                    onPromote = { userId ->
+                        viewModel.promoteMember(md.groupId, userId)
+                    },
+                    onDismiss = closeManage,
+                )
+            }
             ManageMode.LABELS -> LabelsDialog(
                 groupName = md.groupName,
                 detail = manageGroup,
@@ -306,12 +395,67 @@ fun GroupsScreen(
             onDismiss = { viewModel.dismissSend() },
         )
     }
+
+    historyState?.let { state ->
+        HistoryDialog(
+            state = state,
+            onRetry = { viewModel.retryHistory() },
+            onOpenDetail = { noticeId -> viewModel.openHistoryDetail(noticeId) },
+            onDismiss = { viewModel.dismissHistory() },
+        )
+        if (state.detailId != null) {
+            HistoryDetailDialog(
+                title = state.items.firstOrNull { it.id == state.detailId }?.title,
+                loading = state.detailLoading,
+                error = state.detailError,
+                detail = state.detail,
+                onRetry = { viewModel.retryHistoryDetail() },
+                onDismiss = { viewModel.closeHistoryDetail() },
+            )
+        }
+    }
+
+    if (showJoinOptions) {
+        JoinOptionsDialog(
+            onScan = {
+                showJoinOptions = false
+                launchScanner()
+            },
+            onChooseImage = {
+                showJoinOptions = false
+                inviteImagePicker.launch(arrayOf("image/*"))
+            },
+            onDismiss = { showJoinOptions = false },
+        )
+    }
+
+    inviteQrState?.let { state ->
+        InviteQrDialog(
+            state = state,
+            onRetry = { viewModel.retryInviteQr() },
+            onRegenerate = { viewModel.regenerateInviteQr() },
+            onDownload = { viewModel.downloadInviteQr() },
+            onShare = { viewModel.shareInviteQr() },
+            onDismiss = { viewModel.dismissInviteQr() },
+        )
+    }
+
+    joinInviteState?.let { state ->
+        JoinInviteDialog(
+            state = state,
+            onJoin = { viewModel.confirmJoinInvite() },
+            onRetry = { viewModel.retryJoinInvite() },
+            onDismiss = { viewModel.dismissJoinInvite() },
+        )
+    }
 }
 
 @Composable
 private fun GroupCard(
     group: GroupSummary,
     onSend: () -> Unit,
+    onHistory: () -> Unit,
+    onInviteQr: () -> Unit,
     onManage: (ManageMode) -> Unit,
 ) {
     val isAdmin = group.role.equals("admin", ignoreCase = true)
@@ -399,8 +543,15 @@ private fun GroupCard(
             if (isAdmin) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    GlassOutline(onClick = onInviteQr) {
+                        Text("Invite QR")
+                    }
+                    GlassOutline(onClick = onHistory) {
+                        Text("History")
+                    }
                     GlassButton(onClick = onSend) {
                         Icon(Icons.Default.Send, null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
@@ -434,6 +585,379 @@ private fun RoleChip(role: String) {
             style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.SemiBold,
         )
+    }
+}
+
+@Composable
+private fun JoinOptionsDialog(
+    onScan: () -> Unit,
+    onChooseImage: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            dismissOnBackPress = true,
+            dismissOnClickOutside = false,
+        ),
+    ) {
+        DialogCard(Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Join via QR",
+                        style = MaterialTheme.typography.headlineSmall,
+                        modifier = Modifier.weight(1f),
+                    )
+                    GlassTextButton(onClick = onDismiss) { Text("Close") }
+                }
+                Text(
+                    text = "Scan a group admin's invite QR code, or choose a saved screenshot or PNG of it.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                GlassButton(onClick = onScan, modifier = Modifier.fillMaxWidth()) {
+                    Text("Scan QR code")
+                }
+                GlassOutline(onClick = onChooseImage, modifier = Modifier.fillMaxWidth()) {
+                    Text("Choose image")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun InviteQrDialog(
+    state: InviteQrUiState,
+    onRetry: () -> Unit,
+    onRegenerate: () -> Unit,
+    onDownload: () -> Unit,
+    onShare: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var confirmRegenerate by remember(state.groupId) { mutableStateOf(false) }
+    val qrBitmap = remember(state.qr) { state.qr?.let { QrImageStore.toBitmap(it).asImageBitmap() } }
+    val locked = state.busy || state.exporting
+    Dialog(
+        onDismissRequest = { if (!locked) onDismiss() },
+        properties = DialogProperties(
+            dismissOnBackPress = !locked,
+            dismissOnClickOutside = false,
+        ),
+    ) {
+        DialogCard(Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 700.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = if (confirmRegenerate) "Regenerate QR?" else "Invite QR",
+                            style = MaterialTheme.typography.headlineSmall,
+                        )
+                        Text(
+                            text = state.groupName,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    GlassTextButton(onClick = onDismiss, enabled = !locked) {
+                        Text("Close")
+                    }
+                }
+
+                if (confirmRegenerate) {
+                    Text(
+                        text = "The current QR will stop working immediately. Existing members stay in the group. Anyone with the new QR can join as a regular member.",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        GlassTextButton(
+                            onClick = { confirmRegenerate = false },
+                            enabled = !locked,
+                        ) { Text("Cancel") }
+                        GlassButton(
+                            onClick = {
+                                confirmRegenerate = false
+                                onRegenerate()
+                            },
+                            enabled = !locked,
+                        ) { Text("Regenerate") }
+                    }
+                } else if (state.loading && state.qr == null) {
+                    Box(
+                        modifier = Modifier.fillMaxWidth().padding(32.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        CircularProgressIndicator()
+                    }
+                    Text(
+                        text = "Generating invite QR…",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.align(Alignment.CenterHorizontally),
+                    )
+                } else if (state.qr == null) {
+                    Text(
+                        text = "Could not load the invite QR.",
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    state.error?.let { error ->
+                        Text(
+                            text = error,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        GlassTextButton(onClick = onDismiss, enabled = !locked) { Text("Close") }
+                        GlassButton(onClick = onRetry, enabled = !locked) { Text("Retry") }
+                    }
+                } else {
+                    if (qrBitmap != null) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(Color.White, RoundedCornerShape(18.dp))
+                                .padding(8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Image(
+                                bitmap = qrBitmap,
+                                contentDescription = "Invite QR for ${state.groupName}",
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .aspectRatio(1f),
+                            )
+                        }
+                    }
+                    Text(
+                        text = "Anyone with this QR can join ${state.groupName} as a regular member. They'll be asked to confirm first.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    state.error?.let { error ->
+                        Text(
+                            text = "Could not regenerate: $error The current QR is still active.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    if (state.busy || state.exporting) {
+                        LinearProgressIndicator(Modifier.fillMaxWidth())
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        GlassOutline(
+                            onClick = onDownload,
+                            enabled = !locked,
+                            modifier = Modifier.weight(1f),
+                        ) { Text("Download") }
+                        GlassButton(
+                            onClick = onShare,
+                            enabled = !locked,
+                            modifier = Modifier.weight(1f),
+                        ) { Text("Share") }
+                    }
+                    GlassOutline(
+                        onClick = { confirmRegenerate = true },
+                        enabled = !locked,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("Regenerate QR") }
+                    state.status?.let { status ->
+                        Text(
+                            text = status,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (state.statusIsError) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.primary
+                            },
+                        )
+                    }
+                    Text(
+                        text = "Keep the full QR in view when taking a screenshot. Download saves a scannable PNG; Share opens the Android share sheet with that PNG.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun JoinInviteDialog(
+    state: JoinInviteUiState,
+    onJoin: () -> Unit,
+    onRetry: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val dismissAllowed = !state.joining
+    Dialog(
+        onDismissRequest = { if (dismissAllowed) onDismiss() },
+        properties = DialogProperties(
+            dismissOnBackPress = dismissAllowed,
+            dismissOnClickOutside = false,
+        ),
+    ) {
+        DialogCard(Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 700.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                when {
+                    state.loading -> {
+                        Text("Join via QR", style = MaterialTheme.typography.headlineSmall)
+                        Box(
+                            modifier = Modifier.fillMaxWidth().padding(28.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            CircularProgressIndicator()
+                        }
+                        Text(
+                            text = "Checking invite…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.align(Alignment.CenterHorizontally),
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                        ) {
+                            GlassTextButton(onClick = onDismiss) { Text("Cancel") }
+                        }
+                    }
+                    state.joined -> {
+                        Text(
+                            text = if (state.alreadyMember) "Already joined" else "Joined group",
+                            style = MaterialTheme.typography.headlineSmall,
+                        )
+                        val name = state.groupName ?: "this group"
+                        Text(
+                            text = if (state.alreadyMember) {
+                                "You're already a member of $name."
+                            } else {
+                                "You're now a member of $name as a regular member."
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Text(
+                            text = "The Groups list has been refreshed.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                        ) {
+                            GlassButton(onClick = onDismiss) { Text("Done") }
+                        }
+                    }
+                    state.error != null -> {
+                        Text(
+                            text = state.errorTitle ?: "Could not join group",
+                            style = MaterialTheme.typography.headlineSmall,
+                        )
+                        if (state.groupName != null && !state.expired) {
+                            Text(
+                                text = state.groupName,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        Text(
+                            text = state.error,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            GlassTextButton(onClick = onDismiss) { Text("Close") }
+                            if (state.retry != null) {
+                                GlassButton(onClick = onRetry) { Text("Retry") }
+                            }
+                        }
+                    }
+                    state.groupName != null -> {
+                        Text(
+                            text = "Join ${state.groupName}?",
+                            style = MaterialTheme.typography.headlineSmall,
+                        )
+                        Text(
+                            text = if (state.alreadyMember) {
+                                "You're already a member of ${state.groupName}. Joining again won't change your membership, role, or audience label."
+                            } else {
+                                "You'll join as a regular member. Only a group admin can send notices or assign roles and audience labels."
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        if (state.joining) LinearProgressIndicator(Modifier.fillMaxWidth())
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            GlassTextButton(
+                                onClick = onDismiss,
+                                enabled = !state.joining,
+                            ) { Text("Cancel") }
+                            GlassButton(
+                                onClick = onJoin,
+                                enabled = !state.joining,
+                            ) { Text("Join") }
+                        }
+                    }
+                    else -> {
+                        Text("Join via QR", style = MaterialTheme.typography.headlineSmall)
+                        Text(
+                            text = "Could not open this invite.",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                        ) {
+                            GlassTextButton(onClick = onDismiss) { Text("Close") }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -951,6 +1475,252 @@ private fun LabelsDialog(
             }
             HorizontalDivider()
         }
+        }
+    }
+}
+
+@Composable
+private fun HistoryDialog(
+    state: GroupHistoryUiState,
+    onRetry: () -> Unit,
+    onOpenDetail: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            dismissOnBackPress = true,
+            dismissOnClickOutside = false,
+        ),
+    ) {
+        DialogCard(Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 700.dp)
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = "History · ${state.groupName}",
+                            style = MaterialTheme.typography.headlineSmall,
+                        )
+                        Text(
+                            text = "Sent by you · newest first",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    GlassTextButton(onClick = onDismiss) { Text("Close") }
+                }
+                when {
+                    state.loading -> {
+                        Box(
+                            modifier = Modifier.fillMaxWidth().padding(32.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            CircularProgressIndicator()
+                        }
+                    }
+                    state.error != null -> {
+                        Text(
+                            text = "Could not load history: ${state.error}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                        GlassOutline(onClick = onRetry) { Text("Retry") }
+                    }
+                    state.items.isEmpty() -> {
+                        Text(
+                            text = "You haven't sent any notices in this group yet.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    else -> {
+                        Text(
+                            text = "Recipient counts are what the server recorded at send time. Delivery and read status are not tracked.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            state.items.forEach { entry ->
+                                HistoryRow(
+                                    entry = entry,
+                                    onClick = { onOpenDetail(entry.id) },
+                                )
+                                HorizontalDivider()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HistoryRow(
+    entry: GroupHistoryEntry,
+    onClick: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Text(
+            text = entry.title,
+            style = MaterialTheme.typography.bodyLarge,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Text(
+            text = "Sent ${NoticeDateHelper.formatIsoToLocal(entry.createdAt) ?: entry.createdAt}",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            text = "Audience: ${entry.audienceDisplay} · ${entry.recipientCount} " +
+                "recipient${if (entry.recipientCount == 1) "" else "s"} (recorded at send)",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.primary,
+        )
+    }
+}
+
+@Composable
+private fun HistoryDetailDialog(
+    title: String?,
+    loading: Boolean,
+    error: String?,
+    detail: GroupHistoryDetail?,
+    onRetry: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            dismissOnBackPress = true,
+            dismissOnClickOutside = false,
+        ),
+    ) {
+        DialogCard(Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 700.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Sent notice",
+                        style = MaterialTheme.typography.headlineSmall,
+                        modifier = Modifier.weight(1f),
+                    )
+                    GlassTextButton(onClick = onDismiss) { Text("Close") }
+                }
+                when {
+                    loading -> {
+                        Box(
+                            modifier = Modifier.fillMaxWidth().padding(28.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            CircularProgressIndicator()
+                        }
+                    }
+                    error != null -> {
+                        Text(
+                            text = "Could not load notice: $error",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                        GlassOutline(onClick = onRetry) { Text("Retry") }
+                    }
+                    detail != null -> {
+                        val notice = detail.notice
+                        val audience = when {
+                            notice.sendToAll -> "Send to all"
+                            !notice.audienceLabel.isNullOrBlank() -> notice.audienceLabel
+                            notice.intendedAudience.isNotBlank() -> notice.intendedAudience
+                            else -> "Targeted"
+                        }
+                        Text(
+                            text = notice.title,
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = "Sent ${NoticeDateHelper.formatIsoToLocal(notice.createdAt) ?: notice.createdAt}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            text = "Audience: $audience",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Text(
+                            text = "${detail.recipientCount} recipient" +
+                                "${if (detail.recipientCount == 1) "" else "s"} recorded at send",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        notice.deadline?.let { deadline ->
+                            Text(
+                                text = "Deadline: ${NoticeDateHelper.formatIsoToLocal(deadline) ?: deadline}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        HorizontalDivider()
+                        Text(
+                            text = notice.body,
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        notice.originalText?.takeIf { it.isNotBlank() }?.let { original ->
+                            Text(
+                                text = "Original text",
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                            Text(
+                                text = original,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Text(
+                            text = "Delivery and read status are not tracked.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    else -> {
+                        Text(
+                            text = title ?: "Notice details unavailable.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
         }
     }
 }

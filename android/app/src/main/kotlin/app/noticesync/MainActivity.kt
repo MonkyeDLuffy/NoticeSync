@@ -17,8 +17,10 @@ import kotlinx.coroutines.launch
 import app.noticesync.ReminderViewModel
 import app.noticesync.data.AuthRepository
 import app.noticesync.data.GroupsRepository
+import app.noticesync.data.InviteLink
 import app.noticesync.data.NoticeSyncDatabase
 import app.noticesync.data.OcrRepository
+import app.noticesync.data.PendingInviteStore
 import app.noticesync.data.PdfRepository
 import app.noticesync.data.PersonalNoticeRepository
 import app.noticesync.data.ProfileRepository
@@ -30,8 +32,13 @@ import app.noticesync.ui.NoticeSyncApp
 class MainActivity : ComponentActivity() {
 
     private val pendingImport = mutableStateOf<PendingImport?>(null)
-    /** Notice id tapped from a reminder notification (cold or warm launch). */
+    /** Notice id tapped from a reminder/group-notice notification (cold or warm launch). */
     private val pendingNoticeId = mutableStateOf<String?>(null)
+    /** Group id tapped from an "Added to a group" notification (cold or warm launch). */
+    private val pendingGroupId = mutableStateOf<String?>(null)
+    /** Invite code opened from a link or QR, kept until login/onboarding finishes. */
+    private val pendingInviteCode = mutableStateOf<String?>(null)
+    private val pendingInviteStore by lazy { PendingInviteStore(this) }
     /** Last authenticated account, kept so sign-out can cancel its alarms. */
     private var activeUserId: String? = null
 
@@ -40,10 +47,15 @@ class MainActivity : ComponentActivity() {
         val lightBars = androidx.activity.SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.WHITE)
         enableEdgeToEdge(lightBars, lightBars)
 
-        // Handle a notification tap that opens a specific notice, including cold launch.
-        val noticeIdFromIntent = intent?.getStringExtra("noticeId")
-        if (noticeIdFromIntent?.isNotBlank() == true) {
-            pendingNoticeId.value = noticeIdFromIntent
+        // Restore a pending invite from storage first (survives sign-in and
+        // process death), then apply any link delivered by this launch.
+        pendingInviteCode.value = pendingInviteStore.pendingCode
+        if (savedInstanceState == null) {
+            handleDestination(intent)
+            handleInviteIntent(intent)
+        } else {
+            pendingNoticeId.value = savedInstanceState.getString("pendingNotice")
+            pendingGroupId.value = savedInstanceState.getString("pendingGroup")
         }
 
         // Handle a cold-start share/open-with intent once.
@@ -66,12 +78,14 @@ class MainActivity : ComponentActivity() {
         )
         val groupsRepository = GroupsRepository(this)
         val groupNoticeSyncer = GroupNoticeSyncer.create(this)
+        val pushTokenManager = PushTokenManager(this)
 
         val factory = AppViewModelFactory(
             application = application,
             authRepository = authRepository,
             profileRepository = profileRepository,
             sessionStore = sessionStore,
+            pushTokenManager = pushTokenManager,
         )
         val inboxFactory = PersonalInboxViewModelFactory(
             application = application,
@@ -116,8 +130,15 @@ class MainActivity : ComponentActivity() {
                 groupsViewModel = groupsViewModel,
                 pendingImport = pendingImport.value,
                 pendingNoticeId = pendingNoticeId.value,
+                pendingGroupId = pendingGroupId.value,
+                pendingInviteCode = pendingInviteCode.value,
                 onPendingImportConsumed = { pendingImport.value = null },
                 onPendingNoticeConsumed = { pendingNoticeId.value = null },
+                onPendingGroupConsumed = { pendingGroupId.value = null },
+                onPendingInviteConsumed = {
+                    pendingInviteStore.clear()
+                    pendingInviteCode.value = null
+                },
             )
 
             // Restore the session (from shared preferences) once the UI is ready.
@@ -134,6 +155,9 @@ class MainActivity : ComponentActivity() {
                             GroupNoticeSyncWorker.enqueueOneTime(applicationContext)
                             lifecycleScope.launch {
                                 reminderRepository.reconcile(userId)
+                            }
+                            lifecycleScope.launch {
+                                pushTokenManager.registerCurrent()
                             }
                         }
                     }
@@ -157,10 +181,34 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleImportIntent(intent)
-        val noticeId = intent.getStringExtra("noticeId")
-        if (noticeId?.isNotBlank() == true) {
-            pendingNoticeId.value = noticeId
-        }
+        handleDestination(intent)
+        handleInviteIntent(intent)
+    }
+
+    private fun handleInviteIntent(intent: Intent?) {
+        if (intent == null || intent.action != Intent.ACTION_VIEW) return
+        val link = InviteLink.parse(intent.dataString) ?: return
+        pendingInviteStore.pendingCode = link.code
+        pendingInviteCode.value = link.code
+        // A newly opened invite supersedes other waiting destinations.
+        pendingNoticeId.value = null
+        pendingGroupId.value = null
+        pendingImport.value = null
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString("pendingNotice", pendingNoticeId.value)
+        outState.putString("pendingGroup", pendingGroupId.value)
+    }
+
+    private fun handleDestination(intent: Intent) {
+        val notice = intent.getStringExtra("noticeId")?.takeIf { it.isNotBlank() }
+        val group = intent.getStringExtra("groupId")?.takeIf { it.isNotBlank() }
+        if (notice == null && group == null) return
+        // A new tap supersedes any destination still waiting for a fetch.
+        pendingNoticeId.value = notice
+        pendingGroupId.value = if (notice == null) group else null
     }
 
     private fun handleImportIntent(intent: Intent?) {

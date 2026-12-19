@@ -18,12 +18,13 @@ class AppViewModelFactory(
     private val authRepository: AuthRepository,
     private val profileRepository: ProfileRepository,
     private val sessionStore: SessionStore,
+    private val pushTokenManager: PushTokenManager,
 ) : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
         return when {
             modelClass.isAssignableFrom(AuthViewModel::class.java) ->
-                AuthViewModel(application, authRepository, sessionStore) as T
+                AuthViewModel(application, authRepository, sessionStore, pushTokenManager) as T
             modelClass.isAssignableFrom(ProfileViewModel::class.java) ->
                 ProfileViewModel(application, profileRepository, sessionStore) as T
             else -> throw IllegalArgumentException("Unknown ViewModel class: $modelClass")
