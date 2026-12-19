@@ -18,12 +18,16 @@ data class AudienceProfile(
     val courseBranch: String,
     val batchYear: Int,
     val section: String,
+    val groupType: GroupType = GroupType.NONE,
+    val groupValue: String? = null,
 ) {
     companion object {
         fun from(profile: Profile): AudienceProfile = AudienceProfile(
             courseBranch = profile.courseBranch,
             batchYear = profile.batchYear,
             section = profile.section,
+            groupType = profile.groupType,
+            groupValue = AcademicGroup.normalizeValue(profile.groupType, profile.groupValue),
         )
     }
 }
@@ -75,6 +79,8 @@ data class PersonalNoticeEntity(
     val sourceName: String?,
     val createdAt: Long,
     val updatedAt: Long,
+    /** Newline-separated import review notes; empty when none. */
+    val reviewFlags: String = "",
 )
 
 /** UI-facing personal notice. Never sent to the Worker. */
@@ -94,7 +100,34 @@ data class PersonalNotice(
     val sourceName: String?,
     val createdAt: Long,
     val updatedAt: Long,
+    /** Import review notes shown in detail/review until resolved or edited. */
+    val reviewFlags: List<String> = emptyList(),
 )
+
+fun encodeReviewFlags(flags: List<String>): String = flags
+    .map { it.replace(Regex("""\s+"""), " ").trim() }
+    .filter { it.isNotBlank() }
+    .distinct()
+    .joinToString("\n")
+
+fun decodeReviewFlags(raw: String): List<String> = raw
+    .lines()
+    .map { it.trim() }
+    .filter { it.isNotBlank() }
+
+/**
+ * Relevance to write during a profile-change recalculation. Returns null when
+ * the notice has a saved manual review decision, which must never be flipped
+ * by background recalculation.
+ */
+fun recalculatedRelevanceForProfile(
+    decision: ReviewDecision,
+    intendedAudience: String,
+    profile: AudienceProfile,
+): NoticeRelevance? {
+    if (decision != ReviewDecision.NONE) return null
+    return AudienceMatcher.evaluate(intendedAudience, profile).relevance
+}
 
 fun PersonalNoticeEntity.toModel(): PersonalNotice = PersonalNotice(
     id = id,
@@ -111,6 +144,7 @@ fun PersonalNoticeEntity.toModel(): PersonalNotice = PersonalNotice(
     sourceName = sourceName,
     createdAt = createdAt,
     updatedAt = updatedAt,
+    reviewFlags = decodeReviewFlags(reviewFlags),
 )
 
 fun PersonalNotice.toEntity(): PersonalNoticeEntity = PersonalNoticeEntity(
@@ -127,4 +161,5 @@ fun PersonalNotice.toEntity(): PersonalNoticeEntity = PersonalNoticeEntity(
     sourceName = sourceName,
     createdAt = createdAt,
     updatedAt = updatedAt,
+    reviewFlags = encodeReviewFlags(reviewFlags),
 )

@@ -165,6 +165,8 @@ fun NoticeSyncApp(
                         profile?.courseBranch,
                         profile?.batchYear,
                         profile?.section,
+                        profile?.groupType,
+                        profile?.groupValue,
                     ) {
                         inboxViewModel.refreshUser()
                         inboxViewModel.useProfile(profile)

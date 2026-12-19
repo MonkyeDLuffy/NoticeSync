@@ -20,7 +20,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         GroupInboxStateEntity::class,
         PushEventStateEntity::class,
     ],
-    version = 9,
+    version = 10,
     exportSchema = false,
 )
 abstract class NoticeSyncDatabase : RoomDatabase() {
@@ -142,7 +142,7 @@ abstract class NoticeSyncDatabase : RoomDatabase() {
                     NoticeSyncDatabase::class.java,
                     "noticesync-inbox.db",
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10)
                     .build().also { instance = it }
             }
         }
@@ -252,6 +252,25 @@ private val MIGRATION_8_9 = object : Migration(8, 9) {
         )
         db.execSQL(
             "CREATE INDEX IF NOT EXISTS `index_push_event_state_userId` ON `push_event_state` (`userId`)",
+        )
+    }
+}
+
+/**
+ * Adds import review notes to personal notices and typed profile group fields
+ * to the local profile-context cache (version 9 -> 10). Additive and
+ * backward-compatible: existing notices and profiles are preserved.
+ */
+private val MIGRATION_9_10 = object : Migration(9, 10) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "ALTER TABLE `personal_notices` ADD COLUMN `reviewFlags` TEXT NOT NULL DEFAULT ''",
+        )
+        db.execSQL(
+            "ALTER TABLE `profile_context` ADD COLUMN `groupType` TEXT NOT NULL DEFAULT 'NONE'",
+        )
+        db.execSQL(
+            "ALTER TABLE `profile_context` ADD COLUMN `groupValue` TEXT",
         )
     }
 }

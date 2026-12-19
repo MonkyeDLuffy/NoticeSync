@@ -175,3 +175,39 @@ fun Date.toEpochMillis(): Long = time
 
 /** Converts epoch milliseconds to a java.util.Date. */
 fun Long.toDate(): Date = Date(this)
+
+/** Positive, distinct, ascending admin reminder offsets in minutes. */
+fun normalizeReminderOffsetMinutes(values: Iterable<Long>): List<Long> =
+    values.asSequence()
+        .filter { it > 0 }
+        .distinct()
+        .sorted()
+        .toList()
+
+/** Compact storage format for admin reminder offsets on a local notice row. */
+fun encodeReminderOffsetMinutes(values: Iterable<Long>): String =
+    normalizeReminderOffsetMinutes(values).joinToString(",")
+
+/** Reads admin reminder offsets from local storage; older rows default to empty. */
+fun decodeReminderOffsetMinutes(raw: String?): List<Long> {
+    if (raw.isNullOrBlank()) return emptyList()
+    return normalizeReminderOffsetMinutes(
+        raw.split(',').mapNotNull { it.trim().toLongOrNull() },
+    )
+}
+
+/** Human-readable label for one offset, e.g. `1 hour` or `30 minutes`. */
+fun formatReminderOffset(minutes: Long): String {
+    val (value, unit) = when {
+        minutes > 0 && minutes % 1440L == 0L -> minutes / 1440 to "day"
+        minutes > 0 && minutes % 60L == 0L -> minutes / 60 to "hour"
+        else -> minutes to "minute"
+    }
+    return "$value $unit" + if (value == 1L) "" else "s"
+}
+
+/** Human-readable list of admin offsets, longest first (e.g. `1 hour, 30 minutes`). */
+fun formatReminderOffsets(minutes: Iterable<Long>): String =
+    normalizeReminderOffsetMinutes(minutes)
+        .sortedDescending()
+        .joinToString(", ") { formatReminderOffset(it) }

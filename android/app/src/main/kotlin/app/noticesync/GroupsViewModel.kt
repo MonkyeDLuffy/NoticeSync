@@ -20,6 +20,7 @@ import app.noticesync.data.GroupsRepository
 import app.noticesync.data.InviteLink
 import app.noticesync.data.NoticePdfParser
 import app.noticesync.data.OcrRepository
+import app.noticesync.data.PageSource
 import app.noticesync.data.PdfRepository
 import app.noticesync.data.Profile
 import app.noticesync.data.QrCodec
@@ -1143,6 +1144,7 @@ class GroupsViewModel(
             try {
                 val mime = textRepository.mimeType(uri)
                 val name = textRepository.displayName(uri)
+                var fromOcr = false
                 val text: String = when {
                     mime?.startsWith("application/pdf") == true ||
                         name?.endsWith(".pdf", ignoreCase = true) == true -> {
@@ -1161,6 +1163,7 @@ class GroupsViewModel(
                         if (job?.isActive == false) return@launch
                         if (result.cancelled) return@launch
                         if (result.error != null) throw ImportException(result.error)
+                        fromOcr = result.pageSources.any { it.source == PageSource.OCR }
                         result.fullText?.takeIf { it.isNotBlank() }
                             ?: throw ImportException("No readable text was found in this PDF.")
                     }
@@ -1170,6 +1173,7 @@ class GroupsViewModel(
                         name?.endsWith(".jpeg", ignoreCase = true) == true -> {
                         val result = ocrRepository.recognizeUri(uri)
                         if (result.error != null) throw ImportException(result.error)
+                        fromOcr = true
                         result.text?.takeIf { it.isNotBlank() }
                             ?: throw ImportException("No readable text was found in this image.")
                     }
@@ -1197,11 +1201,18 @@ class GroupsViewModel(
                         if (job?.isActive == false) return@launch
                         if (result.cancelled) return@launch
                         if (result.error != null) throw ImportException(result.error)
+                        fromOcr = result.pageSources.any { it.source == PageSource.OCR }
                         result.fullText?.takeIf { it.isNotBlank() }
                             ?: throw ImportException("No readable text was found in this file.")
                     }
                 }
-                parseAndApplyForSend(text, name, clientKey, importLabel = "Imported. Review before sending.")
+                parseAndApplyForSend(
+                    text,
+                    name,
+                    clientKey,
+                    importLabel = "Imported. Review before sending.",
+                    fromOcr = fromOcr,
+                )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: ImportException) {
@@ -1257,12 +1268,14 @@ class GroupsViewModel(
         fileName: String?,
         clientKey: String,
         importLabel: String,
+        fromOcr: Boolean = false,
     ) {
         val draft = withContext(Dispatchers.Default) {
             NoticePdfParser.parsePersonal(
                 text = text,
                 fileName = fileName,
                 profile = audienceProfile,
+                fromOcr = fromOcr,
             )
         }
         _sendState.update { state ->
@@ -1328,12 +1341,13 @@ class GroupsViewModel(
         val cleanTitle = title.trim()
         val cleanBody = body.trim()
         if (cleanTitle.isBlank() || cleanBody.isBlank()) return
+        val normalizedDeadline = deadlineIso?.let { NoticeDateHelper.normalizeToIsoUtc(it) }
         _sendState.value = current.copy(
             title = cleanTitle,
             body = cleanBody,
             intendedAudience = audience.trim(),
             extractedAudience = audience.trim(),
-            deadlineIso = deadlineIso?.let { NoticeDateHelper.normalizeToIsoUtc(it) },
+            deadlineIso = normalizedDeadline,
             selectedLabel = null,
             sendToAll = false,
             sendError = null,

@@ -97,27 +97,12 @@ class WhatsAppRepository(private val dao: WhatsAppDao) {
     }
 
     suspend fun saveProfileContext(userId: String, profile: AudienceProfile) {
-        dao.upsertProfileContext(
-            ProfileContextEntity(
-                userId = userId,
-                courseBranch = profile.courseBranch,
-                batchYear = profile.batchYear,
-                section = profile.section,
-                updatedAt = System.currentTimeMillis(),
-            ),
-        )
+        dao.upsertProfileContext(profile.toContextEntity(userId, System.currentTimeMillis()))
     }
 
     suspend fun getProfileContext(userId: String): AudienceProfile? {
         val entity = dao.getProfileContext(userId) ?: return null
-        if (entity.courseBranch.isBlank() || entity.batchYear <= 0 || entity.section.isBlank()) {
-            return null
-        }
-        return AudienceProfile(
-            courseBranch = entity.courseBranch,
-            batchYear = entity.batchYear,
-            section = entity.section,
-        )
+        return entity.toAudienceProfile()
     }
 
     private fun ambiguousKeys(entities: List<WhatsAppChatEntity>): Set<String> =
@@ -135,6 +120,32 @@ class WhatsAppRepository(private val dao: WhatsAppDao) {
         val ambiguous = ambiguousKeys(entities)
         return entities.map { it.toModel(it.chatKey in ambiguous) }
     }
+}
+
+/** Pure mapping helpers so profile group fields round-trip through Room. */
+fun AudienceProfile.toContextEntity(userId: String, updatedAt: Long): ProfileContextEntity {
+    val normalized = AcademicGroup.normalizeValue(groupType, groupValue)
+    return ProfileContextEntity(
+        userId = userId,
+        courseBranch = courseBranch,
+        batchYear = batchYear,
+        section = section,
+        updatedAt = updatedAt,
+        groupType = if (normalized == null) GroupType.NONE.name else groupType.name,
+        groupValue = normalized,
+    )
+}
+
+fun ProfileContextEntity.toAudienceProfile(): AudienceProfile? {
+    if (courseBranch.isBlank() || batchYear <= 0 || section.isBlank()) return null
+    val type = GroupType.fromStorage(groupType)
+    return AudienceProfile(
+        courseBranch = courseBranch,
+        batchYear = batchYear,
+        section = section,
+        groupType = type,
+        groupValue = AcademicGroup.normalizeValue(type, groupValue),
+    )
 }
 
 private fun WhatsAppChatEntity.toModel(ambiguous: Boolean): WhatsAppChat = WhatsAppChat(

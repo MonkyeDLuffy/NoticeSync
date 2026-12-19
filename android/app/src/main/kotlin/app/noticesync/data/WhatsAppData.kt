@@ -64,6 +64,9 @@ data class ProfileContextEntity(
     val batchYear: Int,
     val section: String,
     val updatedAt: Long,
+    /** NONE / ALPHABET / NUMBER; separate from section. */
+    val groupType: String = "NONE",
+    val groupValue: String? = null,
 )
 
 data class WhatsAppSettings(

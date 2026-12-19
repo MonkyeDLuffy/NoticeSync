@@ -46,6 +46,166 @@ function isUniqueConstraintError(e: unknown): boolean {
 }
 
 /* ------------------------------------------------------------------ */
+/* optional academic group (separate from section)                     */
+/* ------------------------------------------------------------------ */
+
+type GroupType = "NONE" | "ALPHABET" | "NUMBER";
+
+const GROUP_VALUE_MAX_LENGTH = 10;
+
+function parseGroupType(raw: unknown): GroupType | null {
+  if (typeof raw !== "string") return null;
+  const value = raw.trim().toUpperCase();
+  return value === "NONE" || value === "ALPHABET" || value === "NUMBER"
+    ? value
+    : null;
+}
+
+function normalizeGroupValue(type: GroupType, raw: unknown): string | null {
+  if (type === "NONE") return null;
+  if (typeof raw !== "string" && typeof raw !== "number") return null;
+  const trimmed = String(raw).trim();
+  if (type === "ALPHABET") {
+    if (!new RegExp(`^[A-Za-z]{1,${GROUP_VALUE_MAX_LENGTH}}$`).test(trimmed)) {
+      return null;
+    }
+    return trimmed.toUpperCase();
+  }
+  if (!/^\d{1,4}$/.test(trimmed)) return null;
+  const number = Number(trimmed);
+  if (!Number.isInteger(number) || number < 1 || number > 9999) return null;
+  return String(number);
+}
+
+function canonicalLabGroup(type: GroupType, value: string | null): string | null {
+  if (type === "NONE" || !value) return null;
+  return `Group ${value}`;
+}
+
+/**
+ * Best-effort classification of legacy free-text `lab_group` values.
+ * Combined labels like "B/2" are intentionally NOT guessed and return null so
+ * they stay legacy text requiring explicit review/edit.
+ */
+function parseLegacyLabGroup(raw: unknown): { type: GroupType; value: string } | null {
+  if (typeof raw !== "string") return null;
+  const text = raw.trim();
+  if (!text) return null;
+  const prefixed = /^(?:group|grp\.?)\s*[-:#]?\s*(.+)$/i.exec(text);
+  const withoutPrefix = (prefixed ? prefixed[1] : text).trim();
+  const alphabet = /^(?:alphabet(?:ic)?)\s*[-:#]?\s*([A-Za-z]{1,10})$/i.exec(text);
+  if (alphabet) {
+    const value = normalizeGroupValue("ALPHABET", alphabet[1]);
+    return value ? { type: "ALPHABET", value } : null;
+  }
+  const numeric = /^(?:number|numeric)\s*[-:#]?\s*(\d{1,4})$/i.exec(text);
+  if (numeric) {
+    const value = normalizeGroupValue("NUMBER", numeric[1]);
+    return value ? { type: "NUMBER", value } : null;
+  }
+  if (/^[A-Za-z]{1,10}\s*\/\s*\d{1,4}$/.test(withoutPrefix)) return null;
+  if (/^\d{1,4}$/.test(withoutPrefix)) {
+    const value = normalizeGroupValue("NUMBER", withoutPrefix);
+    return value ? { type: "NUMBER", value } : null;
+  }
+  if (/^[A-Za-z]{1,10}$/.test(withoutPrefix)) {
+    const value = normalizeGroupValue("ALPHABET", withoutPrefix);
+    return value ? { type: "ALPHABET", value } : null;
+  }
+  return null;
+}
+
+type ResolvedProfileGroup = {
+  type: GroupType;
+  value: string | null;
+  labGroup: string | null;
+};
+
+/**
+ * Resolves typed group columns with legacy fallback. Typed ALPHABET/NUMBER
+ * values are authoritative; when the typed column is NONE/absent, simple
+ * legacy `lab_group` text is derived into typed fields on read. Combined or
+ * unknown legacy text stays as-is with NONE/null.
+ */
+function resolveProfileGroup(row: Json): ResolvedProfileGroup {
+  const storedType = parseGroupType(row.group_type);
+  if (storedType === "ALPHABET" || storedType === "NUMBER") {
+    const value = normalizeGroupValue(storedType, row.group_value);
+    if (value) {
+      return {
+        type: storedType,
+        value,
+        labGroup: canonicalLabGroup(storedType, value),
+      };
+    }
+  }
+  const legacy =
+    typeof row.lab_group === "string" && row.lab_group.trim()
+      ? row.lab_group.trim()
+      : null;
+  const parsed = parseLegacyLabGroup(legacy);
+  if (parsed) {
+    return { type: parsed.type, value: parsed.value, labGroup: legacy };
+  }
+  return { type: "NONE", value: null, labGroup: legacy };
+}
+
+type NormalizedProfileGroup = ResolvedProfileGroup;
+
+/**
+ * Validates group fields on PUT /me. New clients send `group_type` (and
+ * `group_value`); older clients only send `lab_group`, which is classified
+ * when unambiguous. Invalid typed input is rejected rather than coerced.
+ */
+function normalizeProfileGroupInput(body: Json): NormalizedProfileGroup {
+  const hasTypedGroup =
+    "group_type" in body && body.group_type !== undefined && body.group_type !== null;
+  const rawLabGroup =
+    "lab_group" in body && body.lab_group !== undefined && body.lab_group !== null
+      ? String(body.lab_group).trim()
+      : "";
+  const labGroup = rawLabGroup || null;
+
+  if (!hasTypedGroup) {
+    const parsed = parseLegacyLabGroup(labGroup);
+    if (parsed) {
+      return {
+        type: parsed.type,
+        value: parsed.value,
+        labGroup,
+      };
+    }
+    return { type: "NONE", value: null, labGroup };
+  }
+
+  const type = parseGroupType(body.group_type);
+  if (!type) throw new Error("invalid group_type");
+  if (type === "NONE") {
+    const rawValue = body.group_value;
+    if (
+      rawValue !== undefined &&
+      rawValue !== null &&
+      String(rawValue).trim() !== ""
+    ) {
+      throw new Error("group_value is not allowed when group_type is NONE");
+    }
+    // Preserve only unresolved legacy text (e.g. "B/2") when no typed group is
+    // selected; simple legacy values would otherwise re-derive on read.
+    const preservedLegacy =
+      labGroup && parseLegacyLabGroup(labGroup) === null ? labGroup : null;
+    return { type: "NONE", value: null, labGroup: preservedLegacy };
+  }
+
+  const value = normalizeGroupValue(type, body.group_value);
+  if (!value) throw new Error("invalid group_value");
+  return {
+    type,
+    value,
+    labGroup: canonicalLabGroup(type, value),
+  };
+}
+
+/* ------------------------------------------------------------------ */
 /* permanent public NID                                               */
 /* ------------------------------------------------------------------ */
 
@@ -1006,7 +1166,7 @@ export default {
       let fullName: string, username: string, college: string;
       let courseBranch: string, batchYear: number, semester: number;
       let section: string;
-      let labGroup: string | null = null;
+      let group: NormalizedProfileGroup;
       let rollNumber: string | null = null;
       let erpNumber: string | null = null;
 
@@ -1024,9 +1184,7 @@ export default {
         if (!Number.isInteger(semester) || semester < 1 || semester > 12) {
           throw new Error("invalid semester");
         }
-        if ("lab_group" in body && body.lab_group !== null && body.lab_group !== undefined) {
-          labGroup = String(body.lab_group) || null;
-        }
+        group = normalizeProfileGroupInput(body);
         if ("roll_number" in body && body.roll_number !== null && body.roll_number !== undefined) {
           rollNumber = String(body.roll_number) || null;
         }
@@ -1069,9 +1227,9 @@ export default {
           await env.DB.prepare(
             `INSERT INTO profiles (
               id, full_name, username, college, course_branch, batch_year,
-              semester, section, lab_group, roll_number, erp_number,
-              role, nid, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'student', ?, ?, ?)`,
+              semester, section, lab_group, group_type, group_value,
+              roll_number, erp_number, role, nid, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'student', ?, ?, ?)`,
           )
             .bind(
               userId,
@@ -1082,7 +1240,9 @@ export default {
               batchYear,
               semester,
               section,
-              labGroup,
+              group.labGroup,
+              group.type,
+              group.value,
               rollNumber,
               erpNumber,
               reservedNid,
@@ -1096,6 +1256,7 @@ export default {
             `UPDATE profiles SET
               full_name = ?, username = ?, college = ?, course_branch = ?,
               batch_year = ?, semester = ?, section = ?, lab_group = ?,
+              group_type = ?, group_value = ?,
               roll_number = ?, erp_number = ?, updated_at = ?,
               nid = CASE WHEN nid IS NULL OR nid = '' THEN ? ELSE nid END
              WHERE id = ?`,
@@ -1108,7 +1269,9 @@ export default {
               batchYear,
               semester,
               section,
-              labGroup,
+              group.labGroup,
+              group.type,
+              group.value,
               rollNumber,
               erpNumber,
               now,
@@ -1121,6 +1284,7 @@ export default {
             `UPDATE profiles SET
               full_name = ?, username = ?, college = ?, course_branch = ?,
               batch_year = ?, semester = ?, section = ?, lab_group = ?,
+              group_type = ?, group_value = ?,
               roll_number = ?, erp_number = ?, updated_at = ?
              WHERE id = ?`,
           )
@@ -1132,7 +1296,9 @@ export default {
               batchYear,
               semester,
               section,
-              labGroup,
+              group.labGroup,
+              group.type,
+              group.value,
               rollNumber,
               erpNumber,
               now,
@@ -1846,8 +2012,8 @@ export default {
       const { results } = await env.DB.prepare(
         `SELECT n.id, n.group_id, g.name AS group_name, n.sender_id,
                 p.username AS sender_username, n.title, n.intended_audience,
-                n.audience_label, n.deadline, n.send_to_all, n.created_at,
-                n.recipient_count
+                n.audience_label, n.deadline, n.send_to_all,
+                n.created_at, n.recipient_count
          FROM group_notices n
          JOIN groups g ON g.id = n.group_id
          LEFT JOIN profiles p ON p.id = n.sender_id
@@ -2043,7 +2209,7 @@ export default {
             id, group_id, sender_id, client_key, title, body, original_text,
             intended_audience, audience_label, deadline, send_to_all,
             recipient_count, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         ).bind(
           id,
           groupId,
@@ -2185,6 +2351,7 @@ export default {
 } satisfies ExportedHandler<Env>;
 
 function profileRowToJson(row: Json): Json {
+  const group = resolveProfileGroup(row);
   return {
     id: row.id,
     full_name: row.full_name,
@@ -2194,7 +2361,9 @@ function profileRowToJson(row: Json): Json {
     batch_year: row.batch_year,
     semester: row.semester,
     section: row.section,
-    lab_group: row.lab_group ?? null,
+    lab_group: group.labGroup,
+    group_type: group.type,
+    group_value: group.value,
     roll_number: row.roll_number ?? null,
     erp_number: row.erp_number ?? null,
     role: row.role,

@@ -9,6 +9,7 @@ import app.noticesync.data.AudienceProfile
 import app.noticesync.data.NoticePdfParser
 import app.noticesync.data.NoticeRelevance
 import app.noticesync.data.OcrRepository
+import app.noticesync.data.PageSource
 import app.noticesync.data.PdfRepository
 import app.noticesync.data.PersonalNotice
 import app.noticesync.data.PersonalNoticeRepository
@@ -197,6 +198,7 @@ class PersonalInboxViewModel(
                         source = PersonalNoticeSource.PDF,
                         sourceName = fileName,
                         parseFileName = fileName,
+                        fromOcr = result.pageSources.any { it.source == PageSource.OCR },
                     )
                 }
             }
@@ -236,6 +238,7 @@ class PersonalInboxViewModel(
                         source = PersonalNoticeSource.PDF,
                         sourceName = fileName,
                         parseFileName = fileName,
+                        fromOcr = true,
                     )
                 }
             }
@@ -319,6 +322,7 @@ class PersonalInboxViewModel(
         source: PersonalNoticeSource,
         sourceName: String?,
         parseFileName: String?,
+        fromOcr: Boolean = false,
     ) {
         val currentUser = _userId.value ?: return
         val now = System.currentTimeMillis()
@@ -327,6 +331,7 @@ class PersonalInboxViewModel(
                 text = text,
                 fileName = parseFileName,
                 profile = audienceProfile,
+                fromOcr = fromOcr,
             )
         }
         if (draft.body.isBlank()) {
@@ -336,12 +341,12 @@ class PersonalInboxViewModel(
         val notice = PersonalNotice(
             id = UUID.randomUUID().toString(),
             userId = currentUser,
-            title = draft.title.trim().ifBlank { "Imported notice" },
+            title = draft.title.trim().ifBlank { "Notice" },
             body = draft.summary.trim(),
             originalText = draft.originalText.trim().takeIf { it.isNotBlank() },
             intendedAudience = draft.intendedAudience.trim(),
             deadlineIso = draft.deadlineIso,
-            relevance = if (draft.summary.isBlank()) {
+            relevance = if (draft.summary.isBlank() || draft.requiresReview) {
                 NoticeRelevance.NEEDS_REVIEW
             } else {
                 draft.relevance
@@ -351,6 +356,7 @@ class PersonalInboxViewModel(
             sourceName = sourceName,
             createdAt = now,
             updatedAt = now,
+            reviewFlags = draft.reviewFlags,
         )
         personalNoticeRepository.save(notice)
         viewModelScope.launch {
@@ -362,7 +368,7 @@ class PersonalInboxViewModel(
     /** Regenerates the short body for an existing imported notice from its saved original text. */
     fun regenerateBody(notice: PersonalNotice): Boolean {
         val original = notice.originalText ?: return false
-        val summary = NoticePdfParser.summarizePersonal(original.trim())
+        val summary = NoticePdfParser.summarizePersonal(original.trim(), notice.title)
         if (summary.isBlank()) return false
         val updated = notice.copy(
             body = summary.trim(),
@@ -427,6 +433,7 @@ class PersonalInboxViewModel(
             intendedAudience = intendedAudience.trim(),
             deadlineIso = deadline,
             relevance = relevance,
+            reviewFlags = emptyList(),
             updatedAt = System.currentTimeMillis(),
         )
         viewModelScope.launch {
@@ -447,6 +454,7 @@ class PersonalInboxViewModel(
                 ReviewDecision.NOT_FOR_ME -> NoticeRelevance.NOT_YOURS
                 ReviewDecision.NONE -> notice.relevance
             },
+            reviewFlags = emptyList(),
             updatedAt = System.currentTimeMillis(),
         )
         if (notice.userId != currentUser) return

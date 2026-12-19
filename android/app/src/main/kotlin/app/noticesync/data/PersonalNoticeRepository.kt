@@ -41,8 +41,11 @@ class PersonalNoticeRepository(private val dao: PersonalNoticeDao) {
     suspend fun recalculateForProfile(userId: String, profile: AudienceProfile) {
         dao.getForUser(userId).forEach { entity ->
             val decision = ReviewDecision.fromStorage(entity.reviewDecision)
-            if (decision != ReviewDecision.NONE) return@forEach
-            val relevance = AudienceMatcher.evaluate(entity.intendedAudience, profile).relevance
+            val relevance = recalculatedRelevanceForProfile(
+                decision,
+                entity.intendedAudience,
+                profile,
+            ) ?: return@forEach
             if (relevance.name != entity.relevance) {
                 dao.updateRelevance(entity.id, userId, relevance.name)
             }

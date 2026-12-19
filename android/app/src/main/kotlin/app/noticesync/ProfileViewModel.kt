@@ -5,6 +5,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.LiveData
 import androidx.lifecycle.MutableLiveData
 import androidx.lifecycle.viewModelScope
+import app.noticesync.data.GroupType
 import app.noticesync.data.Profile
 import app.noticesync.data.ProfileRequest
 import app.noticesync.data.ProfileRepository
@@ -68,6 +69,8 @@ class ProfileViewModel(
         labGroup: String?,
         rollNumber: String?,
         erpNumber: String?,
+        groupType: GroupType = GroupType.NONE,
+        groupValue: String? = null,
     ) {
         val token = sessionStore.accessToken ?: return
         _result.value = null
@@ -85,6 +88,8 @@ class ProfileViewModel(
                     labGroup = labGroup,
                     rollNumber = rollNumber,
                     erpNumber = erpNumber,
+                    groupType = groupType,
+                    groupValue = groupValue,
                 ),
             )
             _result.value = outcome

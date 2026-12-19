@@ -34,6 +34,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import app.noticesync.AuthViewModel
 import app.noticesync.ProfileViewModel
+import app.noticesync.data.AcademicGroup
 import app.noticesync.data.Profile
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -110,7 +111,8 @@ fun ProfileScreen(
                 ProfileSection("Academic details", false, listOf(
                     "College" to profile.college, "Course" to profile.courseBranch,
                     "Batch" to profile.batchYear.toString(), "Semester" to profile.semester.toString(),
-                    "Section" to profile.section, "Lab group" to profile.labGroup,
+                    "Section" to AcademicGroup.sectionDisplayLabel(profile.section),
+                    "Group" to AcademicGroup.displayLabel(profile.groupType, profile.groupValue, profile.labGroup),
                     "Role" to profile.role
                 ))
                 ProfileSection("Private IDs", true, listOf(

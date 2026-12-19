@@ -16,6 +16,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -52,6 +53,7 @@ fun SendNoticeDialog(
     var showPaste by remember { mutableStateOf(false) }
     var showCreateEditor by remember { mutableStateOf(false) }
     var showEditEditor by remember { mutableStateOf(false) }
+    var showOriginalText by remember(state.clientKey) { mutableStateOf(false) }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -162,7 +164,7 @@ fun SendNoticeDialog(
                         )
                     }
                 } else {
-                    Text("Preview", style = MaterialTheme.typography.labelLarge)
+                    Text("Admin draft preview", style = MaterialTheme.typography.labelLarge)
                     GlassCard(Modifier.fillMaxWidth()) {
                         Column(
                             modifier = Modifier.padding(14.dp),
@@ -196,6 +198,21 @@ fun SendNoticeDialog(
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                             )
+                            if (!state.originalText.isNullOrBlank()) {
+                                GlassTextButton(
+                                    onClick = { showOriginalText = !showOriginalText },
+                                    enabled = controlsEnabled,
+                                ) {
+                                    Text(if (showOriginalText) "Hide original text" else "View original text")
+                                }
+                                if (showOriginalText) {
+                                    Text(
+                                        text = state.originalText.orEmpty(),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
                         }
                     }
 
@@ -204,7 +221,7 @@ fun SendNoticeDialog(
                             text = "Review notes",
                             style = MaterialTheme.typography.labelMedium,
                         )
-                        state.reviewFlags.take(3).forEach { flag ->
+                        state.reviewFlags.take(5).forEach { flag ->
                             Text(
                                 text = "• $flag",
                                 style = MaterialTheme.typography.bodySmall,
@@ -429,4 +446,5 @@ fun SendNoticeDialog(
             },
         )
     }
+
 }

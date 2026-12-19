@@ -66,7 +66,14 @@ class ProfileRepository(
                 put("batch_year", profile.batchYear)
                 put("semester", profile.semester)
                 put("section", profile.section)
-                if (profile.labGroup != null) put("lab_group", profile.labGroup)
+                val groupValue = AcademicGroup.normalizeValue(profile.groupType, profile.groupValue)
+                put("group_type", profile.groupType.name)
+                if (groupValue != null) put("group_value", groupValue) else put("group_value", org.json.JSONObject.NULL)
+                val labGroup = when (profile.groupType) {
+                    GroupType.NONE -> profile.labGroup?.trim()?.takeIf { it.isNotBlank() }
+                    else -> AcademicGroup.canonicalLabGroup(profile.groupType, groupValue)
+                }
+                if (labGroup != null) put("lab_group", labGroup) else put("lab_group", org.json.JSONObject.NULL)
                 if (profile.rollNumber != null) put("roll_number", profile.rollNumber)
                 if (profile.erpNumber != null) put("erp_number", profile.erpNumber)
                 // role is intentionally omitted: it is server-assigned.
@@ -102,6 +109,14 @@ class ProfileRepository(
     }
 
     private fun profileJsonToProfile(json: org.json.JSONObject): Profile {
+        val legacyLabGroup = optStringNull(json, "lab_group")
+        val hasTypedGroup = json.has("group_type") && !json.isNull("group_type")
+        val storedGroup = AcademicGroup.resolveStoredGroup(
+            hasTypedGroup = hasTypedGroup,
+            storedType = if (hasTypedGroup) json.optString("group_type", "NONE") else null,
+            storedValue = if (hasTypedGroup) optStringNull(json, "group_value") else null,
+            legacyLabGroup = legacyLabGroup,
+        )
         return Profile(
             id = json.optString("id", ""),
             fullName = json.optString("full_name", ""),
@@ -111,13 +126,15 @@ class ProfileRepository(
             batchYear = json.optInt("batch_year", 0),
             semester = json.optInt("semester", 0),
             section = json.optString("section", ""),
-            labGroup = optStringNull(json, "lab_group"),
+            labGroup = legacyLabGroup,
             rollNumber = optStringNull(json, "roll_number"),
             erpNumber = optStringNull(json, "erp_number"),
             role = json.optString("role", "student"),
             nid = json.optString("nid", ""),
             canPublish = json.optBoolean("can_publish", false),
             publishTargets = optPublishTargets(json),
+            groupType = storedGroup.type,
+            groupValue = storedGroup.value,
         )
     }
 
@@ -138,7 +155,7 @@ class ProfileRepository(
     }
 
     private fun optStringNull(json: org.json.JSONObject, name: String): String? {
-        return if (json.isNull(name) || !json.has(name)) null else json.optString(name, null)
+        return if (json.isNull(name) || !json.has(name)) null else json.optString(name, "")
     }
 }
 
@@ -162,6 +179,9 @@ data class Profile(
     val canPublish: Boolean,
     /** Class/section targets the caller may publish to (server-managed). */
     val publishTargets: List<PublishTarget>,
+    /** Typed optional academic group, kept separate from [section]. */
+    val groupType: GroupType = GroupType.NONE,
+    val groupValue: String? = null,
 )
 
 /** A class/section the caller is permitted to publish notices to. */
@@ -179,6 +199,8 @@ data class ProfileRequest(
     val labGroup: String? = null,
     val rollNumber: String? = null,
     val erpNumber: String? = null,
+    val groupType: GroupType = GroupType.NONE,
+    val groupValue: String? = null,
 )
 
 /** Outcome of profile fetch / save. */

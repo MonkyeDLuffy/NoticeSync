@@ -192,6 +192,27 @@ async function main() {
     now,
   );
 
+  // Seed legacy profiles with free-text lab_group to verify backward-compatible
+  // typed group derivation (simple values) and preservation (combined B/2).
+  const insertLegacyGroupProfile = db.prepare(
+    `INSERT INTO profiles (
+      id, full_name, username, college, course_branch, batch_year,
+      semester, section, lab_group, role, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'student', ?, ?)`,
+  );
+  insertLegacyGroupProfile.run(
+    "legacy-group-b-user", "Legacy Group B", "legacy_group_b", "VGU",
+    "Computer Science", 2026, 5, "A", "Group B", now, now,
+  );
+  insertLegacyGroupProfile.run(
+    "legacy-combined-user", "Legacy Combined", "legacy_combined", "VGU",
+    "Computer Science", 2026, 5, "A", "B/2", now, now,
+  );
+  insertLegacyGroupProfile.run(
+    "legacy-number-user", "Legacy Number", "legacy_number", "VGU",
+    "Computer Science", 2026, 5, "A", "2", now, now,
+  );
+
   // 3. Start the Worker locally with test auth vars.
   worker = spawn(
     "npx",
@@ -309,6 +330,241 @@ async function main() {
     duplicateRejected = true;
   }
   check(duplicateRejected, "D1 enforces nid_registry primary-key uniqueness");
+
+  console.log("\nProfile section + typed academic group");
+  const groupProfileToken = await tokenFor("profile-group-user");
+  const groupProfileId = "profile-group-user";
+
+  // Save Section B + Group 2 (Number), then reopen.
+  r = await req("PUT", "/me", groupProfileToken, profileBody("ProfileGroups", {
+    section: "B",
+    group_type: "NUMBER",
+    group_value: "02",
+    lab_group: "ignored legacy",
+  }));
+  check(
+    r.status === 200 &&
+      r.data?.profile?.section === "B" &&
+      r.data?.profile?.group_type === "NUMBER" &&
+      r.data?.profile?.group_value === "2" &&
+      r.data?.profile?.lab_group === "Group 2",
+    "PUT stores Section B + Number Group 2 with normalized value and canonical mirror",
+    JSON.stringify(r.data),
+  );
+  let groupRow = db.prepare(
+    "SELECT section, group_type, group_value, lab_group FROM profiles WHERE id = ?",
+  ).get(groupProfileId);
+  check(
+    groupRow?.section === "B" &&
+      groupRow?.group_type === "NUMBER" &&
+      groupRow?.group_value === "2" &&
+      groupRow?.lab_group === "Group 2",
+    "D1 persists typed group columns and mirrored lab_group",
+    JSON.stringify(groupRow),
+  );
+  r = await req("GET", "/me", groupProfileToken);
+  check(
+    r.status === 200 &&
+      r.data?.profile?.section === "B" &&
+      r.data?.profile?.group_type === "NUMBER" &&
+      r.data?.profile?.group_value === "2" &&
+      r.data?.profile?.lab_group === "Group 2",
+    "GET /me reopens Section B + Number Group 2",
+    JSON.stringify(r.data),
+  );
+
+  // Edit to Section A + Group B (Alphabet), then reopen.
+  r = await req("PUT", "/me", groupProfileToken, profileBody("ProfileGroups", {
+    section: "A",
+    group_type: "ALPHABET",
+    group_value: "b",
+  }));
+  check(
+    r.status === 200 &&
+      r.data?.profile?.section === "A" &&
+      r.data?.profile?.group_type === "ALPHABET" &&
+      r.data?.profile?.group_value === "B" &&
+      r.data?.profile?.lab_group === "Group B",
+    "PUT edits to Section A + Alphabet Group B and uppercases value",
+    JSON.stringify(r.data),
+  );
+  r = await req("GET", "/me", groupProfileToken);
+  check(
+    r.status === 200 &&
+      r.data?.profile?.section === "A" &&
+      r.data?.profile?.group_type === "ALPHABET" &&
+      r.data?.profile?.group_value === "B" &&
+      r.data?.profile?.lab_group === "Group B",
+    "GET /me reopens edited Section A + Alphabet Group B",
+    JSON.stringify(r.data),
+  );
+
+  // Section labels are free (not capped at A-D): numeric 5 and custom E
+  // round-trip through /me and D1 with independent typed groups.
+  r = await req("PUT", "/me", groupProfileToken, profileBody("ProfileGroups", {
+    section: "5",
+    group_type: "ALPHABET",
+    group_value: "B",
+  }));
+  check(
+    r.status === 200 &&
+      r.data?.profile?.section === "5" &&
+      r.data?.profile?.group_type === "ALPHABET" &&
+      r.data?.profile?.group_value === "B" &&
+      r.data?.profile?.lab_group === "Group B",
+    "PUT stores numeric Section 5 + Alphabet Group B",
+    JSON.stringify(r.data),
+  );
+  r = await req("PUT", "/me", groupProfileToken, profileBody("ProfileGroups", {
+    section: "E",
+    group_type: "NUMBER",
+    group_value: "02",
+  }));
+  check(
+    r.status === 200 &&
+      r.data?.profile?.section === "E" &&
+      r.data?.profile?.group_type === "NUMBER" &&
+      r.data?.profile?.group_value === "2" &&
+      r.data?.profile?.lab_group === "Group 2",
+    "PUT edits to Section E + Number Group 2",
+    JSON.stringify(r.data),
+  );
+  r = await req("GET", "/me", groupProfileToken);
+  check(
+    r.status === 200 &&
+      r.data?.profile?.section === "E" &&
+      r.data?.profile?.group_type === "NUMBER" &&
+      r.data?.profile?.group_value === "2" &&
+      r.data?.profile?.lab_group === "Group 2",
+    "GET /me reopens Section E + Number Group 2",
+    JSON.stringify(r.data),
+  );
+
+  // Clear group, then confirm typed NONE does not leak the previous value.
+  r = await req("PUT", "/me", groupProfileToken, profileBody("ProfileGroups", {
+    section: "A",
+    group_type: "NONE",
+    group_value: null,
+    lab_group: null,
+  }));
+  check(
+    r.status === 200 &&
+      r.data?.profile?.group_type === "NONE" &&
+      r.data?.profile?.group_value === null &&
+      r.data?.profile?.lab_group === null,
+    "PUT clears typed group to NONE",
+    JSON.stringify(r.data),
+  );
+
+  // Legacy simple lab_group values derive typed fields on read.
+  r = await req("GET", "/me", await tokenFor("legacy-group-b-user"));
+  check(
+    r.status === 200 &&
+      r.data?.profile?.lab_group === "Group B" &&
+      r.data?.profile?.group_type === "ALPHABET" &&
+      r.data?.profile?.group_value === "B",
+    "Legacy 'Group B' profile derives Alphabet B on read",
+    JSON.stringify(r.data),
+  );
+  r = await req("GET", "/me", await tokenFor("legacy-number-user"));
+  check(
+    r.status === 200 &&
+      r.data?.profile?.lab_group === "2" &&
+      r.data?.profile?.group_type === "NUMBER" &&
+      r.data?.profile?.group_value === "2",
+    "Legacy '2' profile derives Number 2 on read",
+    JSON.stringify(r.data),
+  );
+  // Combined legacy B/2 is ambiguous and must remain legacy text.
+  r = await req("GET", "/me", await tokenFor("legacy-combined-user"));
+  check(
+    r.status === 200 &&
+      r.data?.profile?.lab_group === "B/2" &&
+      r.data?.profile?.group_type === "NONE" &&
+      r.data?.profile?.group_value === null,
+    "Legacy combined 'B/2' stays unresolved legacy text (never assumed B = 2)",
+    JSON.stringify(r.data),
+  );
+
+  // Old clients PUT without group_type: simple lab_group derives typed fields.
+  const legacyClientToken = await tokenFor("legacy-client-user");
+  r = await req("PUT", "/me", legacyClientToken, profileBody("LegacyClient", {
+    section: "C",
+    lab_group: "Group B",
+  }));
+  check(
+    r.status === 200 &&
+      r.data?.profile?.group_type === "ALPHABET" &&
+      r.data?.profile?.group_value === "B" &&
+      r.data?.profile?.lab_group === "Group B",
+    "Old-client PUT with simple lab_group derives typed group",
+    JSON.stringify(r.data),
+  );
+  r = await req("GET", "/me", legacyClientToken);
+  check(
+    r.status === 200 &&
+      r.data?.profile?.group_type === "ALPHABET" &&
+      r.data?.profile?.group_value === "B",
+    "Derived group persists across GET for old-client profile",
+    JSON.stringify(r.data),
+  );
+  // Old-client PUT with combined B/2 preserves it as legacy text.
+  r = await req("PUT", "/me", legacyClientToken, profileBody("LegacyClient", {
+    section: "C",
+    lab_group: "B/2",
+  }));
+  check(
+    r.status === 200 &&
+      r.data?.profile?.group_type === "NONE" &&
+      r.data?.profile?.group_value === null &&
+      r.data?.profile?.lab_group === "B/2",
+    "Old-client PUT with combined lab_group preserves legacy text",
+    JSON.stringify(r.data),
+  );
+  // Typed NONE may preserve unresolved legacy text (Android behavior).
+  r = await req("PUT", "/me", legacyClientToken, profileBody("LegacyClient", {
+    section: "C",
+    group_type: "NONE",
+    group_value: null,
+    lab_group: "B/2",
+  }));
+  check(
+    r.status === 200 &&
+      r.data?.profile?.group_type === "NONE" &&
+      r.data?.profile?.group_value === null &&
+      r.data?.profile?.lab_group === "B/2",
+    "Typed NONE keeps unresolved legacy B/2 text without deriving",
+    JSON.stringify(r.data),
+  );
+
+  // Validation rejects invalid typed group input with 400.
+  const invalidGroupCases = [
+    ["invalid group_type", { group_type: "ROMAN", group_value: "B" }],
+    ["Number group_type with alphabetic value", { group_type: "NUMBER", group_value: "B" }],
+    ["Number zero", { group_type: "NUMBER", group_value: "0" }],
+    ["Number too large", { group_type: "NUMBER", group_value: "10000" }],
+    ["Alphabet with numeric value", { group_type: "ALPHABET", group_value: "2" }],
+    ["Alphabet value too long", { group_type: "ALPHABET", group_value: "ABCDEFGHIJK" }],
+    ["Alphabet missing value", { group_type: "ALPHABET", group_value: null }],
+    ["NONE with group_value", { group_type: "NONE", group_value: "2" }],
+  ];
+  for (const [label, extra] of invalidGroupCases) {
+    r = await req("PUT", "/me", legacyClientToken, profileBody("LegacyClient", {
+      section: "C",
+      ...extra,
+    }));
+    check(r.status === 400, `Invalid group input rejected: ${label}`, `${r.status} ${JSON.stringify(r.data)}`);
+  }
+  r = await req("GET", "/me", legacyClientToken);
+  check(
+    r.status === 200 &&
+      r.data?.profile?.section === "C" &&
+      r.data?.profile?.group_type === "NONE" &&
+      r.data?.profile?.group_value === null &&
+      r.data?.profile?.lab_group === "B/2",
+    "Rejected group updates leave stored profile untouched",
+    JSON.stringify(r.data),
+  );
 
   console.log("\nGroups, membership, labels, permissions");
   r = await req("POST", "/groups", adminToken, { name: "CSE 2026" });
@@ -882,6 +1138,7 @@ async function main() {
     "Event is still persisted with no_token when the recipient has no registered device",
   );
 
+
   // Unauthenticated checks.
   r = await req("GET", "/groups", null);
   check(r.status === 401, "Groups require authentication");
@@ -892,35 +1149,5 @@ async function main() {
   if (failures.length) {
     for (const f of failures) console.log(`  FAILED: ${f}`);
     process.exitCode = 1;
-  }
-}
-
-async function waitForHealth() {
-  const deadline = Date.now() + 30000;
-  while (Date.now() < deadline) {
-    try {
-      const res = await fetch(base + "/health");
-      if (res.ok) return await res.json();
-    } catch {
-      // not ready yet
-    }
-    await new Promise((r) => setTimeout(r, 300));
-  }
-  return null;
-}
-
-try {
-  await main();
-} catch (e) {
-  console.error("Test harness error:", e);
-  process.exitCode = 1;
-} finally {
-  if (worker) worker.kill("SIGTERM");
-  if (jwksServer) jwksServer.close();
-  if (fcmServer) fcmServer.close();
-  try {
-    rmSync(persistDir, { recursive: true, force: true });
-  } catch {
-    // ignore cleanup
   }
 }

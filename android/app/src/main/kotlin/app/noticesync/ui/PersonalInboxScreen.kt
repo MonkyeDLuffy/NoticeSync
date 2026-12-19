@@ -63,6 +63,7 @@ import androidx.compose.ui.window.DialogProperties
 import app.noticesync.InboxImportState
 import app.noticesync.NoticeDateHelper
 import app.noticesync.PersonalInboxViewModel
+import app.noticesync.data.AcademicGroup
 import app.noticesync.data.NoticeRelevance
 import app.noticesync.data.PersonalNotice
 import app.noticesync.data.PersonalNoticeSource
@@ -379,8 +380,17 @@ private fun InboxList(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         if (profile != null) {
-                            Text("${profile.courseBranch}  ·  Batch ${profile.batchYear}  ·  Section ${profile.section}",
-                                color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                            val groupHeader = AcademicGroup.headerLabel(
+                                profile.groupType,
+                                profile.groupValue,
+                                profile.labGroup,
+                            )
+                            Text(
+                                "${profile.courseBranch}  ·  Batch ${profile.batchYear}  ·  Section ${profile.section}" +
+                                    (groupHeader?.let { "  ·  $it" } ?: ""),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
                         } else {
                             Column {
                                 Text(
@@ -737,6 +747,16 @@ private fun PersonalNoticeDetail(
                     Text("Source · " + (notice.sourceName ?: notice.source.label), style = MaterialTheme.typography.bodySmall)
                     Text("Created · " + NoticeDateHelper.formatLocal(java.util.Date(notice.createdAt)),
                         style = MaterialTheme.typography.bodySmall)
+                    if (notice.reviewFlags.isNotEmpty()) {
+                        Text("Review notes", style = MaterialTheme.typography.labelMedium)
+                        notice.reviewFlags.forEach { flag ->
+                            Text(
+                                text = "• $flag",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
                     if (!notice.originalText.isNullOrBlank()) {
                         GlassTextButton(onClick = { expanded = !expanded }) {
                             Text(if (expanded) "Hide original text" else "View original text")
@@ -1043,6 +1063,7 @@ private fun ReviewNoticeDialog(
     onDismiss: () -> Unit,
     onConfirm: (PersonalNotice, ReviewDecision) -> Unit,
 ) {
+    var noticeTitle by remember(notice.id) { mutableStateOf(notice.title) }
     var audience by remember(notice.id) { mutableStateOf(notice.intendedAudience) }
     var deadlineIso by remember(notice.id) { mutableStateOf(notice.deadlineIso) }
     var decision by remember(notice.id) { mutableStateOf(notice.reviewDecision) }
@@ -1078,14 +1099,23 @@ private fun ReviewNoticeDialog(
                     text = "Review notice",
                     style = MaterialTheme.typography.headlineSmall,
                 )
-                Text(
-                    text = notice.title,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                )
-
+                if (notice.reviewFlags.isNotEmpty()) {
+                    Text(
+                        text = "Import review notes:",
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                    notice.reviewFlags.forEach { flag ->
+                        Text(
+                            text = "• $flag",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
                 Text("You can change this decision from the notice later.", style = MaterialTheme.typography.bodySmall)
-                if (issues.isEmpty()) Text("Check whether the audience matches your class.")
+                if (issues.isEmpty() && notice.reviewFlags.isEmpty()) {
+                    Text("Check whether the audience matches your class.")
+                }
                 if (issues.isNotEmpty()) {
                     Text(
                         text = "These details need your attention:",
@@ -1100,6 +1130,13 @@ private fun ReviewNoticeDialog(
                     }
                 }
 
+                OutlinedTextField(
+                    value = noticeTitle,
+                    onValueChange = { noticeTitle = it; error = null },
+                    label = { Text("Title") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                )
                 OutlinedTextField(value = summary, onValueChange = { summary = it },
                     label = { Text("Summary") }, modifier = Modifier.fillMaxWidth(), maxLines = 4)
                 OutlinedTextField(
@@ -1167,10 +1204,19 @@ private fun ReviewNoticeDialog(
                             if (decision == ReviewDecision.NONE) {
                                 error = "Select For me or Not for me before confirming."
                             } else {
-                                onConfirm(notice.copy(intendedAudience = audience.trim(), deadlineIso = deadlineIso, body = summary.trim()), decision)
+                                onConfirm(
+                                    notice.copy(
+                                        title = noticeTitle.trim(),
+                                        intendedAudience = audience.trim(),
+                                        deadlineIso = deadlineIso,
+                                        body = summary.trim(),
+                                        reviewFlags = emptyList(),
+                                    ),
+                                    decision,
+                                )
                             }
                         },
-                        enabled = decision != ReviewDecision.NONE && summary.isNotBlank(),
+                        enabled = decision != ReviewDecision.NONE && summary.isNotBlank() && noticeTitle.isNotBlank(),
                     ) {
                         Text(text = "Confirm review")
                     }
