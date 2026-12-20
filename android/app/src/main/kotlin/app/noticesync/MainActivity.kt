@@ -11,10 +11,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.livedata.observeAsState
 import androidx.compose.runtime.mutableStateOf
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.launch
 import app.noticesync.ReminderViewModel
+import app.noticesync.data.AppUpdateRepository
 import app.noticesync.data.AuthRepository
 import app.noticesync.data.GroupsRepository
 import app.noticesync.data.InviteLink
@@ -41,6 +43,7 @@ class MainActivity : ComponentActivity() {
     private val pendingInviteStore by lazy { PendingInviteStore(this) }
     /** Last authenticated account, kept so sign-out can cancel its alarms. */
     private var activeUserId: String? = null
+    private lateinit var appUpdateViewModel: AppUpdateViewModel
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -79,6 +82,7 @@ class MainActivity : ComponentActivity() {
         val groupsRepository = GroupsRepository(this)
         val groupNoticeSyncer = GroupNoticeSyncer.create(this)
         val pushTokenManager = PushTokenManager(this)
+        val appUpdateRepository = AppUpdateRepository()
 
         val factory = AppViewModelFactory(
             application = application,
@@ -86,7 +90,9 @@ class MainActivity : ComponentActivity() {
             profileRepository = profileRepository,
             sessionStore = sessionStore,
             pushTokenManager = pushTokenManager,
+            appUpdateRepository = appUpdateRepository,
         )
+        appUpdateViewModel = ViewModelProvider(this, factory)[AppUpdateViewModel::class.java]
         val inboxFactory = PersonalInboxViewModelFactory(
             application = application,
             pdfRepository = pdfRepository,
@@ -128,6 +134,7 @@ class MainActivity : ComponentActivity() {
                 inboxViewModel = inboxViewModel,
                 reminderViewModel = reminderViewModel,
                 groupsViewModel = groupsViewModel,
+                updateViewModel = appUpdateViewModel,
                 pendingImport = pendingImport.value,
                 pendingNoticeId = pendingNoticeId.value,
                 pendingGroupId = pendingGroupId.value,
@@ -175,6 +182,13 @@ class MainActivity : ComponentActivity() {
                     else -> Unit
                 }
             }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::appUpdateViewModel.isInitialized) {
+            appUpdateViewModel.checkOnOpenOrResume()
         }
     }
 

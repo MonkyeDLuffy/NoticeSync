@@ -3,6 +3,7 @@ package app.noticesync
 import android.app.Application
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import app.noticesync.data.AppUpdateRepository
 import app.noticesync.data.AuthRepository
 import app.noticesync.data.ProfileRepository
 import app.noticesync.data.SessionStore
@@ -19,6 +20,7 @@ class AppViewModelFactory(
     private val profileRepository: ProfileRepository,
     private val sessionStore: SessionStore,
     private val pushTokenManager: PushTokenManager,
+    private val appUpdateRepository: AppUpdateRepository,
 ) : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -27,6 +29,8 @@ class AppViewModelFactory(
                 AuthViewModel(application, authRepository, sessionStore, pushTokenManager) as T
             modelClass.isAssignableFrom(ProfileViewModel::class.java) ->
                 ProfileViewModel(application, profileRepository, sessionStore) as T
+            modelClass.isAssignableFrom(AppUpdateViewModel::class.java) ->
+                AppUpdateViewModel(application, appUpdateRepository) as T
             else -> throw IllegalArgumentException("Unknown ViewModel class: $modelClass")
         }
     }

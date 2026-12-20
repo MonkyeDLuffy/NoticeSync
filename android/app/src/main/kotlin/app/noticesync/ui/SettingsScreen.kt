@@ -4,6 +4,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -21,12 +22,16 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import app.noticesync.data.AppUpdateState
+import app.noticesync.data.updateSettingsStatus
 
-/** App settings hub: reminder settings and privacy policy. */
+/** App settings hub: reminder settings, update checks, and privacy policy. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
     onReminderSettings: () -> Unit,
+    updateState: AppUpdateState,
+    onCheckForUpdates: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -77,6 +82,35 @@ fun SettingsScreen(
                         text = "Choose when to get an alert before a deadline.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            val updateStatus = updateSettingsStatus(updateState)
+            GlassCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(
+                        enabled = !updateState.isChecking,
+                        onClick = onCheckForUpdates,
+                    ),
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(Icons.Default.SystemUpdate, null, tint = MaterialTheme.colorScheme.primary)
+                    Text(
+                        text = "Check for updates",
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    Text(
+                        text = updateStatus.text,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (updateStatus.isError) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
                     )
                 }
             }

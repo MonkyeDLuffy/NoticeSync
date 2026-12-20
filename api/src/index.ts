@@ -1,5 +1,6 @@
 import type { ExportedHandler } from "cloudflare:workers";
 import { createRemoteJWKSet, jwtVerify } from "jose";
+import releaseMetadata from "./release-metadata.json";
 
 export interface Env {
   /** D1 database binding (user profiles + notices). */
@@ -1063,6 +1064,21 @@ export default {
     /* Phase 0 health endpoint (preserved). */
     if (path === "/health" && method === "GET") {
       return json({ status: "ok", service: "noticesync" });
+    }
+
+    /* Public app update metadata. Points only at a publicly released signed
+       APK; see api/README.md before editing api/src/release-metadata.json. */
+    if (path === "/app-version" && method === "GET") {
+      return json(
+        {
+          latestVersionCode: releaseMetadata.latestVersionCode,
+          versionName: releaseMetadata.versionName,
+          releaseNotes: releaseMetadata.releaseNotes,
+          releaseUrl: releaseMetadata.releaseUrl,
+          assetUrl: releaseMetadata.assetUrl,
+        },
+        200,
+      );
     }
 
     /* -------------------------------------------------------------- */

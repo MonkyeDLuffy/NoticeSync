@@ -25,6 +25,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import androidx.compose.material3.ExperimentalMaterial3Api
+import app.noticesync.AppUpdateViewModel
 import app.noticesync.AuthState
 import app.noticesync.AuthViewModel
 import app.noticesync.PendingImport
@@ -42,6 +43,7 @@ fun NoticeSyncApp(
     inboxViewModel: PersonalInboxViewModel,
     reminderViewModel: ReminderViewModel,
     groupsViewModel: GroupsViewModel,
+    updateViewModel: AppUpdateViewModel,
     pendingImport: PendingImport?,
     pendingNoticeId: String?,
     pendingGroupId: String? = null,
@@ -62,6 +64,7 @@ fun NoticeSyncApp(
     val openNoticeId = remember { mutableStateOf<String?>(null) }
 
     val unreadCount by reminderViewModel.unreadCount.collectAsState()
+    val updateState by updateViewModel.state.collectAsState()
     val context = LocalContext.current
 
     val fileLauncher = rememberLauncherForActivityResult(
@@ -226,6 +229,8 @@ fun NoticeSyncApp(
                         showSettingsMenu.value -> {
                             SettingsScreen(
                                 onReminderSettings = { showSettings.value = true },
+                                updateState = updateState,
+                                onCheckForUpdates = { updateViewModel.checkForUpdates() },
                                 onBack = { showSettingsMenu.value = false },
                                 modifier = contentModifier.enterPage(),
                             )
@@ -304,6 +309,14 @@ fun NoticeSyncApp(
                     }
                 }
             }
+        }
+        val availableRelease = updateState.availableRelease
+        if (updateState.showUpdateDialog && availableRelease != null) {
+            UpdateDialog(
+                release = availableRelease,
+                onDownload = { openOfficialRelease(context, availableRelease) },
+                onLater = { updateViewModel.dismissUpdateDialog() },
+            )
         }
     }
 }

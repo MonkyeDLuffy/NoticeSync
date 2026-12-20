@@ -6,6 +6,7 @@ NoticeSync Android app.
 ## Endpoints
 
 - `GET /health` — `{"status":"ok","service":"noticesync"}` (Phase 0, preserved)
+- `GET /app-version` — public app update metadata (see below)
 - `GET /me` — authenticated; returns the caller's profile or
   `{"profile":null,"onboardingRequired":true}` when no profile exists yet
 - `PUT /me` — authenticated; create / update the caller's profile
@@ -230,3 +231,69 @@ Routes:
 
 Setup, signing/domain configuration, debug caveat, and verification checklist
 are in [`docs/QR_INVITES.md`](../docs/QR_INVITES.md).
+
+## App update check (`GET /app-version`, public)
+
+`GET /app-version` requires no authentication and serves the explicit,
+source-controlled release metadata in `api/src/release-metadata.json`:
+
+```json
+{
+  "latestVersionCode": 9,
+  "versionName": "0.5.0-beta.4",
+  "releaseNotes": [
+    "Improved notice parsing extracts deadlines and venues from the source and flags uncertain details for review.",
+    "Section and Group now accept letters or numbers independently, such as Section E and Group 2.",
+    "Group admins can set countdown reminders when sending a notice. Students can keep their personal reminders too."
+  ],
+  "releaseUrl": "https://github.com/MonkyeDLuffy/NoticeSync/releases/tag/v0.5.0-beta.4",
+  "assetUrl": "https://github.com/MonkyeDLuffy/NoticeSync/releases/download/v0.5.0-beta.4/NoticeSync-0.5.0-beta.4.apk"
+}
+```
+
+- `latestVersionCode` — integer `versionCode` of the newest publicly released
+  signed APK.
+- `versionName` — matching public `versionName`.
+- `releaseNotes` — non-empty array of short "What's new" bullets.
+- `releaseUrl` — official GitHub release page for that version.
+- `assetUrl` — official GitHub APK asset for that version.
+
+The Android app checks this endpoint asynchronously on app open/resume (at most
+once every 6 hours) and from **Settings → Check for updates** (always runs).
+It compares the installed `versionCode` with `latestVersionCode` and only offers
+an update when the published metadata is newer; equal or newer installed builds
+are treated as up to date (no downgrade). The update dialog's **Download update**
+opens the official `assetUrl` (falling back to `releaseUrl`) so the browser
+downloads the APK and Android handles the install confirmation. Checks never
+block the app; offline or server failures are silent for automatic checks and
+show a friendly message for manual checks.
+
+The initial metadata points at the already public `0.5.0-beta.4` release
+(versionCode 9). Unreleased builds (for example the `0.5.0-beta.5` /
+versionCode 10 development build) must stay out of this file until they are
+publicly released.
+
+### Updating live metadata after a future signed APK is publicly available
+
+1. Publish the signed APK as a regular GitHub release in
+   `MonkyeDLuffy/NoticeSync` with tag `v<versionName>` and asset
+   `NoticeSync-<versionName>.apk` (for example
+   `NoticeSync-0.5.0-beta.5.apk`). Confirm the release and asset are publicly
+   downloadable before touching the Worker metadata.
+2. Edit `api/src/release-metadata.json`:
+   - `latestVersionCode`: the released APK's `versionCode` (must be greater
+     than the previous `latestVersionCode` to trigger update prompts).
+   - `versionName`: the released `versionName`.
+   - `releaseNotes`: non-empty array of user-facing "What's new" bullets.
+   - `releaseUrl`: `https://github.com/MonkyeDLuffy/NoticeSync/releases/tag/v<versionName>`
+   - `assetUrl`: `https://github.com/MonkyeDLuffy/NoticeSync/releases/download/v<versionName>/NoticeSync-<versionName>.apk`
+3. Run the Worker integration test:
+   `cd api && node test/groups-integration.test.mjs`. It asserts the endpoint
+   is public, has the exact keys, matches `release-metadata.json`, and derives
+   official GitHub URLs from `versionName`.
+4. Deploy the updated Worker (`cd api && npx wrangler deploy`) and verify:
+   `curl -sS https://noticesync.animetoonsekai.workers.dev/app-version`.
+5. Never point the metadata at a draft, an unuploaded or unsigned APK, or an
+   unreleased version code. Keep both URLs under
+   `https://github.com/MonkyeDLuffy/NoticeSync/releases/`; the Android client
+   rejects any other URL.

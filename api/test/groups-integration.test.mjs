@@ -3,7 +3,7 @@
 // server issuing ES256 Supabase-shaped test tokens. Never touches remote D1.
 import http from "node:http";
 import { spawn, spawnSync } from "node:child_process";
-import { mkdtempSync, readdirSync, statSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, statSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -244,6 +244,65 @@ async function main() {
     throw new Error(`worker did not start:\n${workerLog}`);
   }
   check(health.status === "ok", "Worker /health responds");
+
+  console.log("\nApp update metadata");
+  const releaseMetadata = JSON.parse(
+    readFileSync(path.join(apiDir, "src", "release-metadata.json"), "utf8"),
+  );
+  let versionRes = await req("GET", "/app-version", null);
+  check(versionRes.status === 200, "GET /app-version is public without auth", `${versionRes.status}`);
+  const versionKeys = Object.keys(versionRes.data ?? {}).sort();
+  check(
+    JSON.stringify(versionKeys) ===
+      JSON.stringify(["assetUrl", "latestVersionCode", "releaseNotes", "releaseUrl", "versionName"]),
+    "GET /app-version returns exact update metadata keys",
+    JSON.stringify(versionKeys),
+  );
+  check(
+    versionRes.data?.latestVersionCode === releaseMetadata.latestVersionCode &&
+      versionRes.data?.versionName === releaseMetadata.versionName &&
+      JSON.stringify(versionRes.data?.releaseNotes) === JSON.stringify(releaseMetadata.releaseNotes) &&
+      versionRes.data?.releaseUrl === releaseMetadata.releaseUrl &&
+      versionRes.data?.assetUrl === releaseMetadata.assetUrl,
+    "GET /app-version matches explicit release-metadata.json",
+    JSON.stringify(versionRes.data),
+  );
+  check(
+    versionRes.data?.latestVersionCode === 9 &&
+      versionRes.data?.versionName === "0.5.0-beta.4",
+    "Initial update metadata points at publicly released beta 4 (code 9)",
+    JSON.stringify(versionRes.data),
+  );
+  check(
+    versionRes.data?.latestVersionCode !== 10 &&
+      versionRes.data?.versionName !== "0.5.0-beta.5",
+    "Unreleased beta 5 build is excluded from live metadata",
+  );
+  const releasePrefix = "https://github.com/MonkyeDLuffy/NoticeSync/releases/";
+  check(
+    typeof versionRes.data?.releaseUrl === "string" &&
+      versionRes.data.releaseUrl === `${releasePrefix}tag/v${versionRes.data.versionName}`,
+    "releaseUrl points at the official GitHub release for versionName",
+    String(versionRes.data?.releaseUrl),
+  );
+  check(
+    typeof versionRes.data?.assetUrl === "string" &&
+      versionRes.data.assetUrl ===
+        `${releasePrefix}download/v${versionRes.data.versionName}/NoticeSync-${versionRes.data.versionName}.apk`,
+    "assetUrl points at the official GitHub APK asset for versionName",
+    String(versionRes.data?.assetUrl),
+  );
+  check(
+    Array.isArray(versionRes.data?.releaseNotes) &&
+      versionRes.data.releaseNotes.length > 0 &&
+      versionRes.data.releaseNotes.every(
+        (note) => typeof note === "string" && note.trim().length > 0,
+      ),
+    "releaseNotes is a non-empty list of What's new items",
+    JSON.stringify(versionRes.data?.releaseNotes),
+  );
+  versionRes = await req("POST", "/app-version", null, {});
+  check(versionRes.status === 404, "POST /app-version is not exposed", `${versionRes.status}`);
 
   const tokenFor = async (sub, claims = {}) => {
     const { __exp, ...rest } = claims;

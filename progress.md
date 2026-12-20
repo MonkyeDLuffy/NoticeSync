@@ -935,3 +935,30 @@ The app uses Supabase **only for Auth**. No custom Supabase Postgres tables, Pos
 
 ### Next step
 - Earth: review the uncommitted audit diff + this verification report, then commit/push, deploy the updated Worker to production, and publish `NoticeSync-0.5.0-beta.5.apk` (GitHub release + APK). Order is not push-blocked for Beta 4 users, but beta.5 is recommended for the security/isolation/import fixes. After deploy/publish, delete the temporary staging Worker/D1 (`noticesync-audit-staging`), synthetic test data (A/B users/profiles, production test group/notice, staging test rows), and temp signing/credential artifacts as appropriate.
+
+## 2026-12-20 · Audit fixes pushed + in-app update checker (beta 4 metadata)
+
+### Changes made
+- Pushed commit `6db4826` "Harden API authorization and isolate Android accounts and imports" (audit security fixes + `0.5.0-beta.5` / versionCode 10 bump) to `origin/main` without force; remote HEAD verified.
+- **API (`api/src/release-metadata.json`, `api/src/index.ts`, `api/test/groups-integration.test.mjs`, `api/README.md`)**
+  - Added public unauthenticated `GET /app-version` returning exact keys `latestVersionCode`, `versionName`, `releaseNotes`, `releaseUrl`, `assetUrl` from explicit source metadata.
+  - Initial metadata points only at publicly released `0.5.0-beta.4` (versionCode 9) with official GitHub release/asset URLs; unreleased `0.5.0-beta.5` excluded.
+  - Documented schema and step-by-step live metadata update procedure after a future signed APK is publicly released; integration tests assert public access, exact keys/metadata match, official version-derived URLs, beta 4 values, beta 5 exclusion, and POST 404.
+- **Android updater (`data/AppUpdate.kt`, `data/AppUpdateRepository.kt`, `data/SharedPreferencesUpdateCheckStore.kt`, `AppUpdateViewModel.kt`, `ui/UpdateDialog.kt`, `AppViewModelFactory.kt`, `MainActivity.kt`, `ui/NoticeSyncApp.kt`, `ui/SettingsScreen.kt`)**
+  - Checks `/app-version` asynchronously on app open/resume with a persisted 6-hour throttle; failures are silent and non-blocking.
+  - Added Settings → Check for updates manual check (bypasses throttle; friendly error on failure; up-to-date status).
+  - Compares installed `BuildConfig.VERSION_CODE` with `latestVersionCode`; only newer shows dialog `Update available` with `What's new`, `Download update`, `Later`; equal or newer installed build treated as up to date.
+  - `Download update` opens only official `https://github.com/MonkyeDLuffy/NoticeSync/releases/...` asset URL (fallback release URL) in browser; `Later` hides dialog while keeping Settings status; manual recheck re-shows dialog.
+  - Pure-Kotlin parser/validator/manager/status helper plus JVM tests `AppUpdateTest.kt` (21) and `AppUpdateRepositoryTest.kt` (8, local socket HTTP server).
+
+### Checks run
+- API: `cd api && node test/groups-integration.test.mjs` → **256 passed, 0 failed** (247 prior + 9 new `/app-version` checks; real local `wrangler dev`, throwaway D1).
+- Android: `cd android && JAVA_HOME=~/.noticesync-jdk/Contents/Home ANDROID_HOME=~/Library/Android/sdk ./gradlew :app:testDebugUnitTest :app:testReleaseUnitTest :app:assembleDebug --console=plain` → **BUILD SUCCESSFUL**; **152 tests passed on debug and 152 on release, 0 failures/errors/skips** (123 baseline + 29 new across 17 suites). Covers older/equal/newer installed versions, malformed/unofficial metadata, throttle boundary/persistence, Later + manual recheck, auto silent failure, manual error, concurrent-check guard, and local HTTP success/HTTP 500/malformed/dropped/refused/blank-URL cases.
+- `git diff --check` clean; only source/test/docs/meta files staged (no local config, secrets, signing keys, or APKs).
+
+### Unverified / limitations
+- On-device UI/runtime verification of the update dialog, browser handoff, and real Worker `/app-version` call is `unverified` (source-only task; no device run).
+- No production Worker deploy, release tag, GitHub Release, APK upload, or live update announcement performed (deferred).
+
+### Next step
+- Earth: review the updater commit, deploy the updated Worker to production, then publish the signed `0.5.0-beta.5` APK / GitHub release; after it is public, update `api/src/release-metadata.json` to versionCode 10 / `0.5.0-beta.5` with its release notes and URLs per `api/README.md`, rerun `node test/groups-integration.test.mjs`, and deploy/verify `/app-version` (optionally smoke-test the dialog on device first).

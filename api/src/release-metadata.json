@@ -1,0 +1,11 @@
+{
+  "latestVersionCode": 9,
+  "versionName": "0.5.0-beta.4",
+  "releaseNotes": [
+    "Improved notice parsing extracts deadlines and venues from the source and flags uncertain details for review.",
+    "Section and Group now accept letters or numbers independently, such as Section E and Group 2.",
+    "Group admins can set countdown reminders when sending a notice. Students can keep their personal reminders too."
+  ],
+  "releaseUrl": "https://github.com/MonkyeDLuffy/NoticeSync/releases/tag/v0.5.0-beta.4",
+  "assetUrl": "https://github.com/MonkyeDLuffy/NoticeSync/releases/download/v0.5.0-beta.4/NoticeSync-0.5.0-beta.4.apk"
+}
