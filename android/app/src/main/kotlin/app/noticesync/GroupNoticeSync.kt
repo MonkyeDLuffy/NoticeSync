@@ -35,6 +35,9 @@ import app.noticesync.data.ReminderRepository
 import app.noticesync.data.ReviewDecision
 import app.noticesync.data.SessionStore
 import app.noticesync.data.normalizeReminderOffsetMinutes
+import app.noticesync.data.scopedNotificationId
+import app.noticesync.data.scopedRequestCode
+import app.noticesync.data.sessionMatches
 import app.noticesync.data.toModel
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.sync.Mutex
@@ -121,7 +124,7 @@ object GroupNoticeNotifier {
 
         val contentIntent = PendingIntent.getActivity(
             appContext,
-            (notice.id.hashCode() and 0x7fffffff),
+            scopedRequestCode(notice.userId, "open-notice:${notice.id}"),
             Intent(appContext, MainActivity::class.java).apply {
                 action = "app.noticesync.action.OPEN_NOTICE"
                 putExtra("noticeId", notice.id)
@@ -143,8 +146,11 @@ object GroupNoticeNotifier {
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .build()
 
-        val notificationId =
-            (NOTIFICATION_ID_BASE + (notice.id.hashCode() and 0x7fffffff)) % 1_000_000
+        val notificationId = scopedNotificationId(
+            NOTIFICATION_ID_BASE,
+            notice.userId,
+            "group-notice:${notice.id}",
+        )
         manager.notify(notificationId, notification)
     }
 }
@@ -187,10 +193,19 @@ class GroupNoticeSyncer(
             }
             is app.noticesync.data.GroupsApiResult.Success -> fetched.value
         }
+        // Drop the response if the signed-in account changed while fetching.
+        if (!sessionMatches(userId, token, sessionStore.userId, sessionStore.accessToken)) {
+            return@withLock GroupNoticeSyncOutcome(skipped = true)
+        }
 
         var newCount = 0
+        var sessionChanged = false
         // Process oldest first so the newest notification is posted last.
         for (serverNotice in notices.asReversed()) {
+            if (!sessionMatches(userId, token, sessionStore.userId, sessionStore.accessToken)) {
+                sessionChanged = true
+                break
+            }
             if (serverNotice.id.isBlank()) continue
             val now = System.currentTimeMillis()
             val local = GroupNoticeMapper.toPersonalNotice(serverNotice, userId, now)
@@ -221,6 +236,11 @@ class GroupNoticeSyncer(
                     }
                 }
             }
+            // Never post alerts or schedule reminders for a stale account.
+            if (!sessionMatches(userId, token, sessionStore.userId, sessionStore.accessToken)) {
+                sessionChanged = true
+                break
+            }
             if (inserted) {
                 newCount += 1
                 try {
@@ -235,6 +255,9 @@ class GroupNoticeSyncer(
                     // Notification permission/channel issue must not break inbox sync.
                 }
             }
+        }
+        if (sessionChanged) {
+            return@withLock GroupNoticeSyncOutcome(newCount = newCount, skipped = true)
         }
         // Reconcile after every successful sync (including replays) so merged
         // personal + admin offsets stay deduplicated and match current settings.

@@ -32,11 +32,20 @@ class ProfileViewModel(
     private val _result = MutableLiveData<ProfileResult?>()
     val result: LiveData<ProfileResult?> = _result
 
+    /** Clears cached profile state on sign-out so the next account never sees it. */
+    fun reset() {
+        _ui.value = ProfileUiState.Loading
+        _result.value = null
+    }
+
     fun loadProfile() {
         val token = sessionStore.accessToken ?: return
+        val userId = sessionStore.userId
         viewModelScope.launch {
             _ui.value = ProfileUiState.Loading
             val outcome = profileRepository.getProfile(token)
+            // Drop a late response from a previous account/session.
+            if (sessionStore.accessToken != token || sessionStore.userId != userId) return@launch
             _result.value = outcome
             when (outcome) {
                 is ProfileResult.Found -> {
@@ -73,6 +82,7 @@ class ProfileViewModel(
         groupValue: String? = null,
     ) {
         val token = sessionStore.accessToken ?: return
+        val userId = sessionStore.userId
         _result.value = null
         viewModelScope.launch {
             val outcome = profileRepository.saveProfile(
@@ -92,6 +102,8 @@ class ProfileViewModel(
                     groupValue = groupValue,
                 ),
             )
+            // Drop a late response from a previous account/session.
+            if (sessionStore.accessToken != token || sessionStore.userId != userId) return@launch
             _result.value = outcome
             when (outcome) {
                 is ProfileResult.Saved -> {

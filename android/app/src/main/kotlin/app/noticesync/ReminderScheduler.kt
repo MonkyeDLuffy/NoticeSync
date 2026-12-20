@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import app.noticesync.data.reminderRequestCode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -47,36 +48,59 @@ class ReminderScheduler(context: Context) {
     private val alarmManager =
         appContext.getSystemService(Context.ALARM_SERVICE) as AlarmManager
 
-    /** Request code prefix so multiple reminders get distinct PendingIntents. */
-    private fun requestCode(id: String, offsetMinutes: Long): Int {
+    /** Legacy request code from app versions before per-account alarms. */
+    private fun legacyRequestCode(id: String, offsetMinutes: Long): Int {
         val hash = (id.hashCode() * 31 + offsetMinutes.toInt()) and 0x7fffffff
         return hash % 100000
     }
 
-    private fun intentFor(
+    private fun reminderIntent(
+        userId: String?,
         id: String,
         offsetMinutes: Long,
         triggerAtMillis: Long,
-    ): PendingIntent {
+    ): Intent {
         val action = "app.noticesync.action.REMINDER"
-        val intent = Intent(appContext, ReminderReceiver::class.java).apply {
+        return Intent(appContext, ReminderReceiver::class.java).apply {
             setAction(action)
+            if (userId != null) putExtra("userId", userId)
             putExtra("noticeId", id)
             putExtra("offsetMinutes", offsetMinutes)
             putExtra("triggerAt", triggerAtMillis)
         }
+    }
+
+    private fun intentFor(
+        userId: String,
+        id: String,
+        offsetMinutes: Long,
+        triggerAtMillis: Long,
+    ): PendingIntent {
         return PendingIntent.getBroadcast(
             appContext,
-            requestCode(id, offsetMinutes),
-            intent,
+            reminderRequestCode(userId, id, offsetMinutes),
+            reminderIntent(userId, id, offsetMinutes, triggerAtMillis),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
     }
 
+    /** Cancels an alarm left behind by an older app version (no userId extra). */
+    private fun cancelLegacyAlarm(id: String, offsetMinutes: Long) {
+        val existing = PendingIntent.getBroadcast(
+            appContext,
+            legacyRequestCode(id, offsetMinutes),
+            reminderIntent(null, id, offsetMinutes, 0L),
+            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE,
+        ) ?: return
+        alarmManager.cancel(existing)
+        existing.cancel()
+    }
+
     /** Schedule one reminder alarm. Uses exact alarms when permitted and an
      *  inexact fallback window (never earlier than the target) otherwise. */
-    fun schedule(id: String, offsetMinutes: Long, triggerAtMillis: Long) {
-        val pending = intentFor(id, offsetMinutes, triggerAtMillis)
+    fun schedule(userId: String, id: String, offsetMinutes: Long, triggerAtMillis: Long) {
+        cancelLegacyAlarm(id, offsetMinutes)
+        val pending = intentFor(userId, id, offsetMinutes, triggerAtMillis)
         when {
             canScheduleExact() -> {
                 alarmManager.setExactAndAllowWhileIdle(
@@ -102,8 +126,9 @@ class ReminderScheduler(context: Context) {
         }
     }
 
-    fun cancel(id: String, offsetMinutes: Long) {
-        val pending = intentFor(id, offsetMinutes, 0L)
+    fun cancel(userId: String, id: String, offsetMinutes: Long) {
+        cancelLegacyAlarm(id, offsetMinutes)
+        val pending = intentFor(userId, id, offsetMinutes, 0L)
         alarmManager.cancel(pending)
         pending.cancel()
     }
@@ -121,6 +146,8 @@ class ReminderScheduler(context: Context) {
 /** BroadcastReceiver that delivers a reminder notification and records an inbox entry. */
 class ReminderReceiver : android.content.BroadcastReceiver() {
     override fun onReceive(context: android.content.Context, intent: android.content.Intent?) {
+        // Alarms created before version 12 have no userId extra and are ignored.
+        val userId = intent?.getStringExtra("userId")?.takeIf { it.isNotBlank() } ?: return
         val noticeId = intent?.getStringExtra("noticeId") ?: return
         val offsetMinutes = intent?.getLongExtra("offsetMinutes", -1) ?: -1
         val triggerAt = intent?.getLongExtra("triggerAt", -1L) ?: -1L
@@ -129,6 +156,7 @@ class ReminderReceiver : android.content.BroadcastReceiver() {
             try {
                 ReminderDelivery.deliver(
                     context.applicationContext,
+                    userId,
                     noticeId,
                     offsetMinutes,
                     triggerAt,

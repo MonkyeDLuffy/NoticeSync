@@ -85,7 +85,7 @@ class ReminderRepository(
 
         val schedules = triggers.map { trigger ->
             ReminderScheduleEntity(
-                id = "${notice.id}-${trigger.offsetMinutes}",
+                id = reminderScheduleId(notice.id, trigger.offsetMinutes),
                 userId = userId,
                 noticeId = notice.id,
                 triggerAt = trigger.triggerAt,
@@ -95,14 +95,14 @@ class ReminderRepository(
         }
         dao.upsertSchedules(schedules)
         for (trigger in triggers) {
-            scheduler.schedule(notice.id, trigger.offsetMinutes, trigger.triggerAt)
+            scheduler.schedule(userId, notice.id, trigger.offsetMinutes, trigger.triggerAt)
         }
     }
 
     private suspend fun clearNoticeSchedulesLocked(userId: String, noticeId: String) {
         val existing = dao.getSchedulesForNotice(userId, noticeId)
         for (schedule in existing) {
-            scheduler.cancel(noticeId, schedule.offsetMinutes)
+            scheduler.cancel(userId, noticeId, schedule.offsetMinutes)
         }
         dao.deleteSchedulesForNotice(userId, noticeId)
     }
@@ -110,7 +110,7 @@ class ReminderRepository(
     private suspend fun clearAllSchedulesLocked(userId: String) {
         val existing = dao.getAllSchedules(userId)
         for (schedule in existing) {
-            scheduler.cancel(schedule.noticeId, schedule.offsetMinutes)
+            scheduler.cancel(userId, schedule.noticeId, schedule.offsetMinutes)
         }
         dao.deleteAllSchedules(userId)
     }

@@ -34,9 +34,6 @@ interface ReminderDao {
     @Query("SELECT * FROM reminder_schedules WHERE id = :id AND userId = :userId LIMIT 1")
     suspend fun getSchedule(id: String, userId: String): ReminderScheduleEntity?
 
-    @Query("SELECT * FROM reminder_schedules WHERE id = :id LIMIT 1")
-    suspend fun getScheduleById(id: String): ReminderScheduleEntity?
-
     @Query("SELECT * FROM reminder_schedules WHERE userId = :userId ORDER BY triggerAt ASC")
     suspend fun getAllSchedules(userId: String): List<ReminderScheduleEntity>
 

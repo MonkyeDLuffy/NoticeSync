@@ -35,9 +35,10 @@ data class ReminderSettings(
     val offsets: List<ReminderOffset>,
 )
 
-/** A single scheduled reminder for a notice. */
+/** A single scheduled reminder for a notice; keys are scoped per account. */
 @Entity(
     tableName = "reminder_schedules",
+    primaryKeys = ["userId", "id"],
     indices = [
         Index(value = ["userId"]),
         Index(value = ["userId", "noticeId"]),
@@ -45,7 +46,7 @@ data class ReminderSettings(
     ],
 )
 data class ReminderScheduleEntity(
-    @PrimaryKey val id: String,
+    val id: String,
     val userId: String,
     val noticeId: String,
     /** Epoch milliseconds when this reminder should fire. */

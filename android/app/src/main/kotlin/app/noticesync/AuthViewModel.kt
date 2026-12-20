@@ -43,7 +43,7 @@ class AuthViewModel(
     private val _error = MutableLiveData<String?>()
     val error: LiveData<String?> = _error
 
-    /** Called on launch to restore the session from encrypted storage. */
+    /** Called on launch to restore the session from private app storage. */
     fun restoreSession() {
         viewModelScope.launch {
             if (sessionStore.hasValidSession) {
@@ -123,12 +123,15 @@ class AuthViewModel(
     }
 
     fun logout() {
+        // Clear any posted notice/reminder alerts immediately on sign-out.
+        LocalNotifications.cancelAll(getApplication())
         val accessToken = sessionStore.accessToken ?: ""
         viewModelScope.launch {
             // Unregister the device token while the session is still valid.
             pushTokenManager.unregisterCurrent()
             authRepository.logout(accessToken)
             sessionStore.clearSession()
+            LocalNotifications.cancelAll(getApplication())
             _state.value = AuthState.Unauthenticated
             _result.value = null
             _error.value = null

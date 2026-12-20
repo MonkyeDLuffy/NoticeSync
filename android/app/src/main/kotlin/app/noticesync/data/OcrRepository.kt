@@ -53,17 +53,42 @@ class OcrRepository(private val context: Context) {
 
     /** Recognizes text in an image content URI (PNG/JPEG screenshot/photo). */
     suspend fun recognizeUri(imageUri: Uri): OcrResult = withContext(Dispatchers.Default) {
-        val bitmap = try {
-            android.provider.MediaStore.Images.Media.getBitmap(
-                context.contentResolver,
-                imageUri,
-            )
+        val resolver = context.contentResolver
+        val bounds = android.graphics.BitmapFactory.Options().apply {
+            inJustDecodeBounds = true
+        }
+        val readable = try {
+            resolver.openInputStream(imageUri)?.use { stream ->
+                android.graphics.BitmapFactory.decodeStream(stream, null, bounds)
+                true
+            } ?: false
         } catch (e: Exception) {
             return@withContext OcrResult(
                 text = null,
                 error = "Could not open the selected image (${e.javaClass.simpleName}).",
             )
         }
+        if (!readable || bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+            return@withContext OcrResult(
+                text = null,
+                error = "Could not open the selected image.",
+            )
+        }
+        // Downsample huge photos/screenshots so decoding stays within memory.
+        val options = android.graphics.BitmapFactory.Options().apply {
+            inSampleSize = sampleSizeForDimensions(bounds.outWidth, bounds.outHeight)
+            inPreferredConfig = android.graphics.Bitmap.Config.ARGB_8888
+        }
+        val bitmap = try {
+            resolver.openInputStream(imageUri)?.use { stream ->
+                android.graphics.BitmapFactory.decodeStream(stream, null, options)
+            }
+        } catch (e: Exception) {
+            null
+        } ?: return@withContext OcrResult(
+            text = null,
+            error = "Could not open the selected image.",
+        )
         recognize(bitmap)
     }
 }

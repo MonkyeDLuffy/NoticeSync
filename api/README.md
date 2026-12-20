@@ -107,8 +107,8 @@ Editing a profile's `section` never grants access to another section's notices o
 
 - `GET /notices` — list notices the caller is eligible to read (audience-filtered by membership).
 - `GET /notices/:id` — read a single notice (404 if not eligible).
-- `POST /notices` — publish a notice (class rep only; rejects outside assigned class, 403).
-- `PUT /notices/:id` — edit a notice (class rep only; deadline correction updates the existing notice ID).
+- `POST /notices` — publish a notice (class rep only; rejects outside assigned class/target, 403). A class-wide target (`audience: "class"`) requires a class-wide rep membership (`section_id IS NULL`); a section-scoped rep may only publish to their own section.
+- `PUT /notices/:id` — edit a notice (class rep only; deadline correction updates the existing notice ID). Caller must be a rep for both the existing notice target and the new target.
 
 Body for `POST`/`PUT /notices`:
 ```json
@@ -194,7 +194,9 @@ Push behavior:
   history's recorded count still include all resolved members).
 - Events are persisted before any FCM call and only newly inserted ids are
   dispatched. Delivery uses FCM HTTP v1 data-only high-priority messages sent
-  with a service account; notice text/title is never included in the payload.
+  with a service account; the payload carries identifiers only (`event_id`,
+  `type`, `group_id`, optional `notice_id`) — notice text/title and group
+  names are never included.
 - If `FCM_SERVICE_ACCOUNT_JSON` is not configured, events are marked
   `not_configured` and API requests still succeed. `FCM_ENDPOINT` is an
   optional test-only override for the local mock FCM server in

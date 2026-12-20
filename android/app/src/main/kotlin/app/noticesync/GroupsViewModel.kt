@@ -219,7 +219,14 @@ class GroupsViewModel(
     private var inviteJoinJob: Job? = null
 
     fun useProfile(profile: Profile?) {
-        audienceProfile = profile?.let { AudienceProfile.from(it) }
+        if (profile == null) {
+            audienceProfile = null
+            return
+        }
+        val currentUser = sessionStore.userId?.takeIf { it.isNotBlank() }
+        // Ignore a stale/persisted profile that belongs to a different account.
+        if (currentUser == null || profile.id != currentUser) return
+        audienceProfile = AudienceProfile.from(profile)
     }
 
     fun clear() {

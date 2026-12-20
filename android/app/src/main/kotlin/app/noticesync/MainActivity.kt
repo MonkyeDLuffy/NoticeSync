@@ -164,6 +164,7 @@ class MainActivity : ComponentActivity() {
                     is AuthState.Unauthenticated -> {
                         val userId = activeUserId ?: sessionStore.userId
                         activeUserId = null
+                        LocalNotifications.cancelAll(applicationContext)
                         GroupNoticeSyncWorker.cancel(applicationContext)
                         if (!userId.isNullOrBlank()) {
                             lifecycleScope.launch {

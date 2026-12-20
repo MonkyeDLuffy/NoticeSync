@@ -30,7 +30,6 @@ import java.io.IOException
 object QrImageStore {
     private const val SHARE_DIR = "invite"
     private const val ALBUM = "NoticeSync"
-    private const val MAX_DECODE_DIMENSION = 3000
 
     fun toBitmap(image: QrImage): Bitmap =
         Bitmap.createBitmap(image.pixels, image.width, image.height, Bitmap.Config.ARGB_8888)
@@ -138,12 +137,8 @@ object QrImageStore {
         }
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
 
-        var sample = 1
-        while (maxOf(bounds.outWidth, bounds.outHeight) / sample > MAX_DECODE_DIMENSION) {
-            sample *= 2
-        }
         val options = BitmapFactory.Options().apply {
-            inSampleSize = sample
+            inSampleSize = sampleSizeForDimensions(bounds.outWidth, bounds.outHeight)
             inPreferredConfig = Bitmap.Config.ARGB_8888
         }
         val bitmap = resolver.openInputStream(uri)?.use {

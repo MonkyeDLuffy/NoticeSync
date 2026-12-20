@@ -17,6 +17,9 @@ import app.noticesync.data.ReminderPolicy
 import app.noticesync.data.ReminderRepository
 import app.noticesync.data.SessionStore
 import app.noticesync.data.formatReminderOffset
+import app.noticesync.data.reminderScheduleId
+import app.noticesync.data.scopedNotificationId
+import app.noticesync.data.scopedRequestCode
 import app.noticesync.data.toModel
 
 /** Delivers a reminder notification and records an in-app inbox entry. */
@@ -26,6 +29,7 @@ object ReminderDelivery {
 
     suspend fun deliver(
         context: Context,
+        userId: String,
         noticeId: String,
         offsetMinutes: Long,
         intentTriggerAt: Long = -1L,
@@ -34,21 +38,20 @@ object ReminderDelivery {
         val database = NoticeSyncDatabase.get(appContext)
         val dao = database.reminderDao()
 
-        // Find the pending schedule matching this notice to learn the account.
-        val scheduleId = "${noticeId}-$offsetMinutes"
-        val schedule = dao.getScheduleById(scheduleId) ?: return
+        // Find the pending schedule for this account + notice only.
+        val scheduleId = reminderScheduleId(noticeId, offsetMinutes)
+        val schedule = dao.getSchedule(scheduleId, userId) ?: return
         if (schedule.fired) return
 
         // A broadcast from an older reschedule must not touch the current schedule.
         if (intentTriggerAt > 0L && schedule.triggerAt != intentTriggerAt) return
 
-        val userId = schedule.userId
         // Account switch / sign-out safety: never deliver an alarm that belongs
         // to a different (or signed-out) account. Cancel the stale alarm and
         // drop its schedule silently, keeping inbox history intact.
         val signedInUserId = SessionStore(appContext).userId
         if (signedInUserId != userId) {
-            ReminderScheduler(appContext).cancel(noticeId, offsetMinutes)
+            ReminderScheduler(appContext).cancel(userId, noticeId, offsetMinutes)
             dao.deleteSchedule(scheduleId, userId)
             return
         }
@@ -80,7 +83,7 @@ object ReminderDelivery {
 
         if (!eligible || notice == null) {
             // Stale/deleted/Not for me/removed deadline/reminders off: stay silent.
-            ReminderScheduler(appContext).cancel(noticeId, offsetMinutes)
+            ReminderScheduler(appContext).cancel(userId, noticeId, offsetMinutes)
             dao.deleteSchedule(scheduleId, userId)
             return
         }
@@ -141,7 +144,7 @@ object ReminderDelivery {
 
         val contentIntent = PendingIntent.getActivity(
             context,
-            (notice.id.hashCode() and 0x7fffffff),
+            scopedRequestCode(notice.userId, "open-notice:${notice.id}"),
             Intent(context, MainActivity::class.java).apply {
                 action = "app.noticesync.action.OPEN_NOTICE"
                 putExtra("noticeId", notice.id)
@@ -162,11 +165,15 @@ object ReminderDelivery {
             .setWhen(firedAt)
             .build()
 
-        // Distinct ids per notice + trigger so later trigger times on the same
-        // notice each alert instead of updating the first notification silently.
-        val notificationKey = "${notice.id}:$offsetMinutes:$triggerAt"
-        val notificationId =
-            (NOTIFICATION_ID_BASE + (notificationKey.hashCode() and 0x7fffffff)) % 1000000
+        // Distinct ids per account + notice + trigger so later trigger times
+        // on the same notice (or another account) each alert instead of
+        // updating an existing notification silently.
+        val notificationKey = "reminder:${notice.id}:$offsetMinutes:$triggerAt"
+        val notificationId = scopedNotificationId(
+            NOTIFICATION_ID_BASE,
+            notice.userId,
+            notificationKey,
+        )
         manager.notify(notificationId, notification)
     }
 }

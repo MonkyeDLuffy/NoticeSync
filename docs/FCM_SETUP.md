@@ -4,14 +4,16 @@ NoticeSync uses data-only, high-priority FCM messages for two events:
 
 | Event | Stable event id | Push data | Tap destination |
 | --- | --- | --- | --- |
-| **Added to a group** | `group-added:<groupId>:<userId>` | `event_id`, `type=group_added`, `group_id`, `group_name`, generic `title`/`body` | Groups screen, opening that group |
-| **New group notice** | `notice:<noticeId>:<recipientId>` | `event_id`, `type=group_notice`, `group_id`, `notice_id`, `group_name`, generic `title`/`body` | The delivered notice detail |
+| **Added to a group** | `group-added:<groupId>:<userId>` | `event_id`, `type=group_added`, `group_id` | Groups screen, opening that group |
+| **New group notice** | `notice:<noticeId>:<recipientId>` | `event_id`, `type=group_notice`, `group_id`, `notice_id` | The delivered notice detail |
 
-Notice title, body and original text are **never** placed in the FCM payload.
-The Android client fetches the notice through the authenticated
-`GET /group-notices/:id` route before saving it to the local inbox, scheduling
-deadline reminders, or posting the phone alert. If the recipient has lost
-access or the notice was deleted, the client stays silent.
+The FCM payload carries identifiers only: no notice title, body, original text,
+or group name is placed in it. The Android client fetches authenticated data
+before showing any alert: for `group_notice` it loads `GET /group-notices/:id`
+before saving the notice to the local inbox, scheduling deadline reminders, or
+posting the phone alert; for `group_added` it verifies current membership and
+the group name via `GET /groups/:id`. If the recipient has lost access or the
+notice was deleted, the client stays silent.
 
 Everything below is optional for local development: with the FCM values left
 blank, the app builds and runs as before and group notices still sync on open,
@@ -144,8 +146,10 @@ previous account.
 
 - FCM sender credentials live only in the Worker secret
   `FCM_SERVICE_ACCOUNT_JSON`; the Android app contains no server secret.
-- Push payloads carry identifiers and generic labels only. Notice content is
-  loaded over the authenticated API when the device processes the event.
+- Push payloads carry identifiers only (`event_id`, `type`, `group_id`, and
+  optional `notice_id`). Notice content and group names are loaded over the
+  authenticated API when the device processes the event, and stale events are
+  dropped when the signed-in account no longer has access.
 - Android logs do not print push payload contents.
 - The production package remains `app.noticesync`; the debug package remains
   `app.noticesync.debug`.

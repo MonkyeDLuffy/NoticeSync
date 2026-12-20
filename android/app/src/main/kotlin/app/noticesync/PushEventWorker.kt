@@ -23,6 +23,9 @@ import app.noticesync.data.PersonalNoticeRepository
 import app.noticesync.data.PushEventStateEntity
 import app.noticesync.data.ReminderRepository
 import app.noticesync.data.SessionStore
+import app.noticesync.data.scopedNotificationId
+import app.noticesync.data.scopedRequestCode
+import app.noticesync.data.sessionMatches
 import app.noticesync.data.toModel
 import java.util.concurrent.TimeUnit
 
@@ -48,7 +51,6 @@ class PushEventWorker(
             ?: return Result.success()
         val groupId = inputData.getString("group_id").orEmpty()
         val noticeId = inputData.getString("notice_id").orEmpty()
-        val groupName = inputData.getString("group_name").orEmpty()
 
         val appContext = applicationContext
         val sessionStore = SessionStore(appContext)
@@ -66,10 +68,36 @@ class PushEventWorker(
             personalNoticeRepository,
         )
         val now = System.currentTimeMillis()
+        fun sessionStillActive(): Boolean = sessionMatches(
+            userId,
+            accessToken,
+            sessionStore.userId,
+            sessionStore.accessToken,
+        )
 
         when (type) {
             "group_added" -> {
                 if (groupId.isBlank()) return Result.success()
+                // Verify current membership and authoritative group name over
+                // the authenticated API; never trust payload text or a stale
+                // event after an account switch.
+                val group = when (val fetched = groupsRepository.getGroup(accessToken, groupId)) {
+                    is GroupsApiResult.Failure -> {
+                        // Lost access, expired session, or deleted group: stay
+                        // silent. Network/server errors retry.
+                        return if (
+                            fetched.statusCode == 401 ||
+                            fetched.statusCode == 403 ||
+                            fetched.statusCode == 404
+                        ) {
+                            Result.success()
+                        } else {
+                            Result.retry()
+                        }
+                    }
+                    is GroupsApiResult.Success -> fetched.value
+                }
+                if (!sessionStillActive()) return Result.success()
                 var inserted = false
                 database.withTransaction {
                     inserted = database.groupInboxDao().insertPushEventIfNew(
@@ -83,12 +111,13 @@ class PushEventWorker(
                         ),
                     ) != -1L
                 }
-                if (inserted) {
+                if (inserted && sessionStillActive()) {
                     try {
                         GroupEventNotifier.notifyGroupAdded(
                             appContext,
+                            userId,
                             groupId,
-                            groupName,
+                            group.name,
                             eventId,
                         )
                     } catch (_: Exception) {
@@ -117,6 +146,7 @@ class PushEventWorker(
                     }
                     is GroupsApiResult.Success -> fetched.value
                 }
+                if (!sessionStillActive()) return Result.success()
                 val local = GroupNoticeMapper.toPersonalNotice(
                     notice = serverNotice,
                     userId = userId,
@@ -161,6 +191,9 @@ class PushEventWorker(
                         }
                     }
                 }
+                // A sign-out/account switch during the fetch or transaction
+                // must not post this account's notice or reminders.
+                if (!sessionStillActive()) return Result.success()
                 if (insertedNotice) {
                     try {
                         reminderRepository.addInboxEntry(local, now)
@@ -247,6 +280,7 @@ object GroupEventNotifier {
 
     fun notifyGroupAdded(
         context: Context,
+        userId: String,
         groupId: String,
         groupName: String,
         eventId: String,
@@ -262,7 +296,7 @@ object GroupEventNotifier {
         }
         val contentIntent = PendingIntent.getActivity(
             appContext,
-            (eventId.hashCode() and 0x7fffffff),
+            scopedRequestCode(userId, "open-group:$groupId"),
             Intent(appContext, MainActivity::class.java).apply {
                 action = "app.noticesync.action.OPEN_GROUP"
                 putExtra("groupId", groupId)
@@ -279,8 +313,11 @@ object GroupEventNotifier {
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_SOCIAL)
             .build()
-        val notificationId =
-            (GROUP_NOTIFICATION_ID_BASE + (eventId.hashCode() and 0x7fffffff)) % 1_000_000
+        val notificationId = scopedNotificationId(
+            GROUP_NOTIFICATION_ID_BASE,
+            userId,
+            "group-added:$eventId",
+        )
         NotificationManagerCompat.from(appContext).notify(notificationId, notification)
     }
 }

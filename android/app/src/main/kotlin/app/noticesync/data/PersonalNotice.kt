@@ -2,7 +2,6 @@ package app.noticesync.data
 
 import androidx.room.Entity
 import androidx.room.Index
-import androidx.room.PrimaryKey
 
 /** How a personal notice entered the inbox. */
 enum class PersonalNoticeSource(val label: String) {
@@ -58,13 +57,14 @@ enum class ReviewDecision(val label: String) {
 
 @Entity(
     tableName = "personal_notices",
+    primaryKeys = ["userId", "id"],
     indices = [
         Index(value = ["userId"]),
         Index(value = ["userId", "updatedAt"]),
     ],
 )
 data class PersonalNoticeEntity(
-    @PrimaryKey val id: String,
+    val id: String,
     val userId: String,
     val title: String,
     val body: String,

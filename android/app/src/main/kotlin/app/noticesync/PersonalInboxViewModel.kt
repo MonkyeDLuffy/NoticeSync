@@ -140,14 +140,16 @@ class PersonalInboxViewModel(
      */
     fun useProfile(profile: Profile?) {
         refreshUser()
-        if (profile == null) return
-        if (_userId.value.isNullOrBlank() && profile.id.isNotBlank()) {
-            _userId.value = profile.id
+        val currentUser = _userId.value
+        if (profile == null) {
+            audienceProfile = null
+            return
         }
+        // Ignore a stale/persisted profile that belongs to a different account.
+        if (currentUser.isNullOrBlank() || profile.id != currentUser) return
         val next = AudienceProfile.from(profile)
         if (next != audienceProfile) {
             audienceProfile = next
-            val currentUser = _userId.value ?: return
             viewModelScope.launch {
                 personalNoticeRepository.recalculateForProfile(currentUser, next)
             }

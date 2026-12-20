@@ -480,9 +480,6 @@ type PushEventInput = {
   userId: string;
   groupId: string;
   noticeId: string | null;
-  title: string;
-  body: string;
-  groupName: string;
 };
 
 let fcmTokenCache: { key: string; token: string; expiresAt: number } | null =
@@ -718,13 +715,12 @@ async function dispatchPushEvents(
       continue;
     }
 
+    // Identifiers only: no notice or group text travels in the FCM payload.
+    // The Android client fetches authenticated data before showing an alert.
     const data: Record<string, string> = {
       event_id: event.id,
       type: event.type,
       group_id: event.groupId,
-      group_name: event.groupName,
-      title: event.title,
-      body: event.body,
     };
     if (event.noticeId) data.notice_id = event.noticeId;
 
@@ -856,6 +852,12 @@ async function authenticatedUserId(
     audience: "authenticated",
   });
 
+  // Supabase issues role="authenticated" for signed-in users; reject anon or
+  // service_role tokens even if they somehow share the audience/subject.
+  if (payload.role !== "authenticated") {
+    throw new Error("JWT role is not authenticated");
+  }
+
   const sub = payload.sub;
   if (!sub || typeof sub !== "string") {
     throw new Error("JWT has no subject");
@@ -900,7 +902,11 @@ function canAccess(
   });
 }
 
-/** True if the caller is a rep who may publish/edit in (classId, sectionId). */
+/**
+ * True if the caller is a rep who may publish/edit in (classId, sectionId).
+ * A class-wide target (sectionId === null) requires a class-wide rep
+ * (m.sectionId === null); a section rep may only target their own section.
+ */
 function isRepFor(
   memberships: Membership[],
   classId: string,
@@ -910,10 +916,20 @@ function isRepFor(
     (m) =>
       m.role === "rep" &&
       m.classId === classId &&
-      (m.sectionId === null ||
-        m.sectionId === sectionId ||
-        sectionId === null),
+      (m.sectionId === null || m.sectionId === sectionId),
   );
+}
+
+/**
+ * Decodes a URL path segment, returning null for malformed percent-encoding
+ * instead of throwing a 500 from decodeURIComponent.
+ */
+function decodePathSegment(value: string): string | null {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return null;
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -994,7 +1010,8 @@ export default {
         return error("Sign in to use this invitation.", 401);
       }
       if (invite) {
-        const groupId = invite[1];
+        const groupId = decodePathSegment(invite[1]);
+        if (groupId === null) return error("group not found", 404);
         // Never rotate on a normal read, including concurrent first opens.
         const row = await env.DB.prepare(
           `INSERT INTO group_invites (group_id, code)
@@ -1056,7 +1073,7 @@ export default {
       try {
         userId = await authenticatedUserId(request, env);
       } catch (e) {
-        return error(String(e?.message ?? e), 401);
+        return error("Sign in to continue.", 401);
       }
       let body: Json;
       try {
@@ -1100,7 +1117,7 @@ export default {
       try {
         userId = await authenticatedUserId(request, env);
       } catch (e) {
-        return error(String(e?.message ?? e), 401);
+        return error("Sign in to continue.", 401);
       }
       const token = (url.searchParams.get("token") ?? "").trim();
       if (!token) return error("missing required query parameter: token", 400);
@@ -1123,7 +1140,7 @@ export default {
       try {
         userId = await authenticatedUserId(request, env);
       } catch (e) {
-        return error(String(e?.message ?? e), 401);
+        return error("Sign in to continue.", 401);
       }
 
       const result = await env.DB.prepare(
@@ -1171,7 +1188,7 @@ export default {
       try {
         userId = await authenticatedUserId(request, env);
       } catch (e) {
-        return error(String(e?.message ?? e), 401);
+        return error("Sign in to continue.", 401);
       }
 
       let body: Json;
@@ -1359,26 +1376,24 @@ export default {
       try {
         userId = await authenticatedUserId(request, env);
       } catch (e) {
-        return error(String(e?.message ?? e), 401);
+        return error("Sign in to continue.", 401);
       }
 
       const memberships = await getMemberships(env, userId);
+      // SQL visibility mirrors canAccess(): a class-wide membership
+      // (section_id IS NULL) can read every section-scoped notice in the class.
       const { results } = await env.DB.prepare(
         `SELECT DISTINCT n.*
          FROM notices n
-         WHERE n.class_id IN (
-           SELECT class_id FROM class_memberships WHERE user_id = ?
-         )
-         AND (
-           n.audience = 'class'
-           OR n.section_id IN (
-             SELECT section_id FROM class_memberships
-             WHERE user_id = ? AND section_id IS NOT NULL
-           )
-         )
+         JOIN class_memberships m
+           ON m.user_id = ? AND m.class_id = n.class_id
+         WHERE n.audience = 'class'
+            OR n.section_id IS NULL
+            OR m.section_id IS NULL
+            OR m.section_id = n.section_id
          ORDER BY n.created_at DESC`,
       )
-        .bind(userId, userId)
+        .bind(userId)
         .all();
       const rows = (results ?? []) as Json[];
       return json(
@@ -1406,7 +1421,7 @@ export default {
       try {
         userId = await authenticatedUserId(request, env);
       } catch (e) {
-        return error(String(e?.message ?? e), 401);
+        return error("Sign in to continue.", 401);
       }
     const noticeId = noticeMatch[1];
 
@@ -1414,19 +1429,17 @@ export default {
       const result = await env.DB.prepare(
         `SELECT n.*
          FROM notices n
+         JOIN class_memberships m
+           ON m.user_id = ? AND m.class_id = n.class_id
          WHERE n.id = ?
-           AND n.class_id IN (
-             SELECT class_id FROM class_memberships WHERE user_id = ?
-           )
            AND (
              n.audience = 'class'
-             OR n.section_id IN (
-               SELECT section_id FROM class_memberships
-               WHERE user_id = ? AND section_id IS NOT NULL
-             )
+             OR n.section_id IS NULL
+             OR m.section_id IS NULL
+             OR m.section_id = n.section_id
            )`,
       )
-        .bind(noticeId, userId, userId)
+        .bind(userId, noticeId)
         .first();
       if (!result) {
         return json({ error: "not found" }, 404);
@@ -1452,7 +1465,7 @@ export default {
       try {
         userId = await authenticatedUserId(request, env);
       } catch (e) {
-        return error(String(e?.message ?? e), 401);
+        return error("Sign in to continue.", 401);
       }
 
       let body: Json;
@@ -1524,7 +1537,7 @@ export default {
       try {
         userId = await authenticatedUserId(request, env);
       } catch (e) {
-        return error(String(e?.message ?? e), 401);
+        return error("Sign in to continue.", 401);
       }
       const noticeId = noticeMatch[1];
 
@@ -1611,7 +1624,7 @@ export default {
       try {
         userId = await authenticatedUserId(request, env);
       } catch (e) {
-        return error(String(e?.message ?? e), 401);
+        return error("Sign in to continue.", 401);
       }
       const { results } = await env.DB.prepare(
         `SELECT g.id, g.name, g.created_by, g.created_at, g.updated_at,
@@ -1646,7 +1659,7 @@ export default {
       try {
         userId = await authenticatedUserId(request, env);
       } catch (e) {
-        return error(String(e?.message ?? e), 401);
+        return error("Sign in to continue.", 401);
       }
       let body: Json;
       try {
@@ -1687,9 +1700,10 @@ export default {
       try {
         userId = await authenticatedUserId(request, env);
       } catch (e) {
-        return error(String(e?.message ?? e), 401);
+        return error("Sign in to continue.", 401);
       }
-      const groupId = decodeURIComponent(groupDetailMatch[1]);
+      const groupId = decodePathSegment(groupDetailMatch[1]);
+      if (groupId === null) return error("group not found", 404);
       const groupExists = await env.DB.prepare(
         "SELECT id FROM groups WHERE id = ?",
       )
@@ -1708,16 +1722,16 @@ export default {
       try {
         userId = await authenticatedUserId(request, env);
       } catch (e) {
-        return error(String(e?.message ?? e), 401);
+        return error("Sign in to continue.", 401);
       }
-      const groupId = decodeURIComponent(groupMembersMatch[1]);
+      const groupId = decodePathSegment(groupMembersMatch[1]);
+      if (groupId === null) return error("group not found", 404);
       const groupExists = await env.DB.prepare(
         "SELECT id, name FROM groups WHERE id = ?",
       )
         .bind(groupId)
         .first();
       if (!groupExists) return error("group not found", 404);
-      const groupName = String((groupExists as Json).name);
       const membership = await getGroupMembership(env, groupId, userId);
       if (!membership) return error("not a member of this group", 403);
       if (membership.role !== "admin") {
@@ -1781,9 +1795,6 @@ export default {
           userId: targetId,
           groupId,
           noticeId: null,
-          title: "Added to a group",
-          body: `You were added to ${groupName}.`,
-          groupName,
         },
       ]);
       const members = await getGroupMembers(env, groupId);
@@ -1798,10 +1809,13 @@ export default {
       try {
         userId = await authenticatedUserId(request, env);
       } catch (e) {
-        return error(String(e?.message ?? e), 401);
+        return error("Sign in to continue.", 401);
       }
-      const groupId = decodeURIComponent(groupMemberMatch[1]);
-      const targetId = decodeURIComponent(groupMemberMatch[2]);
+      const groupId = decodePathSegment(groupMemberMatch[1]);
+      const targetId = decodePathSegment(groupMemberMatch[2]);
+      if (groupId === null || targetId === null) {
+        return error("member not found", 404);
+      }
       const groupExists = await env.DB.prepare(
         "SELECT id FROM groups WHERE id = ?",
       )
@@ -1882,9 +1896,10 @@ export default {
       try {
         userId = await authenticatedUserId(request, env);
       } catch (e) {
-        return error(String(e?.message ?? e), 401);
+        return error("Sign in to continue.", 401);
       }
-      const groupId = decodeURIComponent(groupLabelsMatch[1]);
+      const groupId = decodePathSegment(groupLabelsMatch[1]);
+      if (groupId === null) return error("group not found", 404);
       const groupExists = await env.DB.prepare(
         "SELECT id FROM groups WHERE id = ?",
       )
@@ -2018,9 +2033,10 @@ export default {
       try {
         userId = await authenticatedUserId(request, env);
       } catch (e) {
-        return error(String(e?.message ?? e), 401);
+        return error("Sign in to continue.", 401);
       }
-      const groupId = decodeURIComponent(groupHistoryMatch[1]);
+      const groupId = decodePathSegment(groupHistoryMatch[1]);
+      if (groupId === null) return error("group not found", 404);
       const groupExists = await env.DB.prepare(
         "SELECT id FROM groups WHERE id = ?",
       )
@@ -2074,10 +2090,13 @@ export default {
       try {
         userId = await authenticatedUserId(request, env);
       } catch (e) {
-        return error(String(e?.message ?? e), 401);
+        return error("Sign in to continue.", 401);
       }
-      const groupId = decodeURIComponent(groupHistoryDetailMatch[1]);
-      const noticeId = decodeURIComponent(groupHistoryDetailMatch[2]);
+      const groupId = decodePathSegment(groupHistoryDetailMatch[1]);
+      const noticeId = decodePathSegment(groupHistoryDetailMatch[2]);
+      if (groupId === null || noticeId === null) {
+        return error("not found", 404);
+      }
       const groupExists = await env.DB.prepare(
         "SELECT id FROM groups WHERE id = ?",
       )
@@ -2117,16 +2136,16 @@ export default {
       try {
         userId = await authenticatedUserId(request, env);
       } catch (e) {
-        return error(String(e?.message ?? e), 401);
+        return error("Sign in to continue.", 401);
       }
-      const groupId = decodeURIComponent(groupNoticesMatch[1]);
+      const groupId = decodePathSegment(groupNoticesMatch[1]);
+      if (groupId === null) return error("group not found", 404);
       const groupExists = await env.DB.prepare(
         "SELECT id, name FROM groups WHERE id = ?",
       )
         .bind(groupId)
         .first();
       if (!groupExists) return error("group not found", 404);
-      const groupName = String((groupExists as Json).name);
       const membership = await getGroupMembership(env, groupId, userId);
       if (!membership) return error("not a member of this group", 403);
       if (membership.role !== "admin") {
@@ -2319,9 +2338,6 @@ export default {
             userId: recipientId,
             groupId,
             noticeId: id,
-            title: "New group notice",
-            body: `New notice in ${groupName}. Open NoticeSync to read it.`,
-            groupName,
           })),
         );
       }
@@ -2341,7 +2357,7 @@ export default {
       try {
         userId = await authenticatedUserId(request, env);
       } catch (e) {
-        return error(String(e?.message ?? e), 401);
+        return error("Sign in to continue.", 401);
       }
       const { results } = await env.DB.prepare(
         `SELECT n.*, g.name AS group_name, p.username AS sender_username,
@@ -2370,9 +2386,10 @@ export default {
       try {
         userId = await authenticatedUserId(request, env);
       } catch (e) {
-        return error(String(e?.message ?? e), 401);
+        return error("Sign in to continue.", 401);
       }
-      const noticeId = decodeURIComponent(groupNoticeMatch[1]);
+      const noticeId = decodePathSegment(groupNoticeMatch[1]);
+      if (noticeId === null) return error("not found", 404);
       const row = await env.DB.prepare(
         `SELECT n.*, g.name AS group_name, p.username AS sender_username,
                 d.delivered_at

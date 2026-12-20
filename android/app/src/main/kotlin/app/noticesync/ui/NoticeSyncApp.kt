@@ -121,6 +121,7 @@ fun NoticeSyncApp(
                 notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
         } else if (authState is AuthState.Unauthenticated) {
+            profileViewModel.reset()
             inboxViewModel.refreshUser()
             showInboxWithoutProfile.value = false
             showProfileState.value = false

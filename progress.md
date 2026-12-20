@@ -846,3 +846,92 @@ The app uses Supabase **only for Auth**. No custom Supabase Postgres tables, Pos
 
 ### Push result
 - Local `main` HEAD and remote `origin/main` both at `9b8613a`; working tree clean; push was a non-force fast-forward (`ccc3a02..9b8613a`).
+
+## 2026-12-19 · Beta 4 published as Latest
+- Published regular release https://github.com/MonkyeDLuffy/NoticeSync/releases/tag/v0.5.0-beta.4 with new tag at 9b8613a817b4bea4e37fcf44d9d53b09b7956824, signed APK and installation notes. Only progress.md updated locally.
+- Verified origin/main contains this commit with only progress.md changed since. Downloads APK matched recorded package app.noticesync, beta 4 code 9, v2/v3 release signer and all 694 Gradle payload entries. GitHub matched 65,362,643 bytes and SHA-256 e6185c40f0050453a99a3239c82c542ded9bba3c8ffbc495435377cc6daa248e. Public releases/latest confirmed regular, published release. Direct download returned HTTP 200 and range 206. Full anonymous re-download checksum unverified due to slow transfer.
+- Next step — finish optional independent download checksum verification when bandwidth permits.
+
+## 2026-12-20 · Defensive audit — Worker authz/read access/push + Android account isolation/import bounds
+
+### Changes made
+- **API (`api/src/index.ts`, `api/README.md`, `docs/FCM_SETUP.md`, `api/test/groups-integration.test.mjs`)**
+  - `isRepFor` (~line 910, was ~904-917): section-scoped reps could publish to class-wide or any section because `sectionId === null` was accepted. Now class-wide reps may target class-wide/any section; section reps only their own section (POST and PUT enforced + tests). **High**.
+  - Legacy `GET /notices` and `GET /notices/:id` SQL (was ~1366-1382, ~1414-1430): omitted class-wide memberships (`section_id IS NULL`), diverging from `canAccess`. SQL aligned so class-wide members can read section notices (+ visibility matrix tests). **High**.
+  - JWT verification (~857, was ~853-863): accepted any signed role (`anon`, `service_role`, …). Now requires `payload.role === "authenticated"` (+ 401 tests). **High**.
+  - Auth failures (19 catch blocks, e.g. 1076-2389): leaked raw JWT/misconfiguration details. All return generic `Sign in to continue.` 401. **Medium**.
+  - Path decoding: malformed `%`-encoding on 10 `decodeURIComponent` call sites returned 500. Added `decodePathSegment()` (~927); malformed segments return 404, including invite route (+ tests). **Medium**.
+  - FCM push data (~721, was ~477-486/721-729): payload carried notice title/body/group name. Reduced to identifiers only (`event_id`, `type`, `group_id`, optional `notice_id`); updated docs; strict key assertions added for `group_added`/`group_notice`. **Medium**.
+- **Android account isolation & reminders**
+  - `PersonalNotice.kt:60`, `ReminderData.kt:41`, `NoticeSyncDatabase.kt:23,148,312`: global PKs let identical notice/schedule IDs collide across accounts. Changed to composite `(userId, id)` PKs with Room v12 + `MIGRATION_11_12` preserving rows/defaults/indices (+ sqlite3 fixture validation). **High**.
+  - New `data/AccountScopedIds.kt`: deterministic account-scoped schedule IDs, PendingIntent request codes, notification IDs, and `sessionMatches()` helper; unit tests added. **High**.
+  - `ReminderScheduler.kt`, `ReminderDelivery.kt`, `ReminderDao.kt`, `ReminderRepository.kt`: alarms/PendingIntents/notification IDs/schedule lookups were global and could fire or resolve across accounts; legacy alarms lacked account binding. Now userId-scoped throughout, receiver ignores alarms without `userId`, legacy alarm cleanup added, unscoped DAO lookup removed. **High**.
+  - New `LocalNotifications.kt` (`cancelAll`): called on logout in `AuthViewModel.logout` and on `AuthState.Unauthenticated` in `MainActivity`; corrected misleading "encrypted storage" comment to "private app storage". **Medium**.
+  - `PushEventWorker.kt`: removed untrusted `group_name` from push input; `group_added` now fetches the group via authenticated `getGroup` (401/403/404 silent success, other errors retry) and uses server-verified name; `sessionMatches` rechecks before save/notify/reconcile for both push types. **High**.
+  - `GroupNoticeSync.kt`: added session rechecks after fetch, per notice, and after transaction; account switch mid-sync returns `skipped=true` without inbox/notify/reconcile. **High**.
+  - `ProfileViewModel.kt` + `ui/NoticeSyncApp.kt`, `PersonalInboxViewModel.kt`, `GroupsViewModel.kt`: added profile `reset()` on logout, stale-response token/user guards, and profile-id guards so prior-account profile cannot be applied. **Medium**.
+- **Android import bounds**
+  - New `data/ImportLimits.kt` + tests: 25 MB PDF cap, 200-page cap, 3000 px image decode bound, limited streams, friendly limit exception, sampling helper.
+  - `PdfRepository.kt`, `OcrRepository.kt`, `QrImageStore.kt`: enforce stream size/pages, cap page render scale, decode bounds + downsample large images (was unbounded at old `PdfRepository` 43/97, `OcrRepository` 55-68, `QrImageStore` 141-144). **Medium**.
+- Working tree left uncommitted (23 modified, 5 new untracked sources/tests); no credentials/build outputs added; no commit/push/deploy; production untouched.
+
+### Checks run
+- API: `cd api && node test/groups-integration.test.mjs` → **247 passed, 0 failed** (wrangler dev, local JWKS, mock FCM, throwaway D1; includes new authz/role/path/push payload/read-visibility regressions).
+- Android: `cd android && JAVA_HOME=~/.noticesync-jdk/Contents/Home ANDROID_HOME=~/Library/Android/sdk ./gradlew :app:testDebugUnitTest :app:assembleDebug --console=plain` → **123 tests passed, 0 failed/skipped** (114 baseline + 9 new); `assembleDebug` **BUILD SUCCESSFUL**.
+- Room v11→v12 migration SQL validated with `sqlite3` on a v11 fixture: notice/reminder rows preserved, composite PKs `(userId,id)`, defaults intact, all 5 indices recreated, duplicate IDs across accounts allowed.
+- `git diff --check` clean. `npx tsc --noEmit` unavailable (TypeScript not installed); Wrangler bundling succeeded during integration tests. No live Worker/Supabase/FCM calls made.
+
+### Unverified / blocked
+- **Android runtime checks are `unverified`** (pure-JUnit test setup only): actual on-device Room v11→v12 migration from beta 4, notification-shade clearing on logout, WorkManager/FCM delivery and account-switch behavior, real PDF/image import limits.
+- **Live end-to-end flows `unverified`**: deployed Worker with Supabase/FCM, real push payload receipt, invite flows against production; no production deploy performed (out of scope).
+- **APK update/verification feature**: not present in app or Worker; not implemented/unverified.
+
+### Next step
+- Earth: review the uncommitted diff and, if approved, install a debug build over beta 4 (v11 DB) to smoke-test migration, logout notification clearing, account switch, and large PDF/photo import; then commit/push and deploy separately. No further audit fixes pending.
+
+## 2026-12-20 · Pre-deploy audit verification — CMF checks, staging rollout compatibility, 0.5.0-beta.5 candidate
+
+### Changes made
+- `android/app/build.gradle.kts`: bumped `versionCode` 9 → 10 and `versionName` `0.5.0-beta.4` → `0.5.0-beta.5` for the verification candidate. No additional audit code fixes were needed during verification; no confirmed regressions were found on device.
+- Built and signed two verification artifacts (not tracked in repo):
+  - Staging-pointing candidate verified end-to-end: `~/Downloads/NoticeSync-0.5.0-beta.5-staging-candidate.apk`, SHA-256 `774be58bb2bedebdd0f14e8d67c6a9e816bf3e91955d6c864dde92f74154f128`, `API_BASE_URL=https://noticesync-audit-staging.animetoonsekai.workers.dev` (verified in dex).
+  - Final production-pointing candidate: `~/Downloads/NoticeSync-0.5.0-beta.5.apk` (+ `.idsig`), 65,362,643 bytes, SHA-256 `ca44a9262141075b0ac393a5cc40c918ff3d2bc9e78f7c56f6349cf19edd3ece`, `API_BASE_URL=https://noticesync.animetoonsekai.workers.dev` (verified in dex), package `app.noticesync`, versionCode 10 / versionName `0.5.0-beta.5`, signed with the existing release key (cert SHA-256 `12452ec9468d8f4dd1ebc290aee409dd37ad215f694e93a8d87326f339abc4c0`, same as beta 4), apksigner v2/v3 true, `zipalign -c -P 16 4` OK.
+- Staging-only infrastructure created for rollout verification: Worker `noticesync-audit-staging` (`https://noticesync-audit-staging.animetoonsekai.workers.dev`) backed by separate D1 `noticesync-audit-staging` (`e5b4f37b-3b2a-42fb-b575-f91b699c0f76`, migrations 0001–0008 applied, real `FCM_SERVICE_ACCOUNT_JSON` secret). Production Worker and production D1 were not deployed or modified. Temporary repo config `api/.wrangler-audit-staging.toml` was removed; a copy remains in temp.
+- Temporary test data created: fresh Supabase accounts A (`ns.audit.c0ofkv.a@example.com`, id `6d528b21-ef78-4c04-afe6-2374b2faf890`) and B (`ns.audit.c0ofkv.b@example.com`, id `782bc800-e16e-4b46-95c4-110bf48682f5`); production profiles for A/B via `PUT /me`; synthetic production group `Audit Beta4 Prod c0ofkv` (`d3363c1b-44e2-4366-bf72-4113c6b7974b`) + notice `Audit Beta4 Notice Push c0ofkv` (`91c0841e-8321-4e24-9cd2-7de277854e3f`); staging seeded profile, groups, notices, device tokens. Credentials/tokens kept in mode-600 temp `ns_audit_state.json`.
+- Working tree remains uncommitted; no commit/push/deploy/GitHub publish performed.
+
+### Checks run
+- **Unit/integration reruns**
+  - API: `cd api && node test/groups-integration.test.mjs` → **247 checks passed, 0 failed** (includes authz/role/path/push-payload/read-visibility regressions).
+  - Android: `./gradlew :app:testDebugUnitTest :app:testReleaseUnitTest --console=plain` → **123 debug + 123 release tests passed, 0 failures/errors/skips** (15 test suites). `:app:assembleRelease` → **BUILD SUCCESSFUL**; final APK rebuilt with production URL and re-signed/aligned as above.
+  - `git diff --check` → clean.
+- **Room v11 → v12 on CMF** (`A001` / Galaga, Android 16, serial `00209658B001165`):
+  - Starting beta 4 (`versionCode=9`, `firstInstallTime 2026-12-19 21:51:43`, signed `23f449bc`) signed in as A with existing personal notice `MIG12 Known Notice c0ofkv` (body `Migrated reminder notice for v12 check`, audience `Section A`, deadline Mon Dec 21 2:52 pm IST), reminder settings 1 day ON / 5 hours OFF / 30 minutes ON, and 3 pending exact alarms (`2026-12-20 14:52`, `2026-12-21 09:52`, `2026-12-21 14:22` IST).
+  - `adb install -r` staging candidate (`versionCode=10`) over beta 4 succeeded; `firstInstallTime` preserved (`2026-12-19 21:51:43`), same signer cert; reopened without crash.
+  - Verified notice title/body/audience/deadline/detail intact, reminder settings persisted exactly (1 day on, 5 hours off, 30 min on), and migrated alarms preserved; staging group sync added 2 more pending alarms (5 total). This exercised the real beta 4 Room v11 database upgrade path on the CMF.
+- **Two-account isolation on candidate CMF**
+  - As A: staging group notice `Audit group notice c0ofkv` synced, immediate notification `251572`, 5 pending alarms. Sign-out cleared app alarms 5 → 0 and app notification records 0.
+  - Signed in as B: header `Section B · Number group 2`, Profile `Audit Beta c0ofkv` / `@nsauditc0ofkvb`; only B's own synced copy of the shared group notice; A's personal `MIG12...` notice and A's alerts absent; B reminder settings defaulted to 1 day / 5 hours / 30 minutes all enabled (no settings leak); 4 own pending alarms.
+  - Cross-account push/reminder: A sent staging notice N2 `Audit B near reminder c0ofkv` (`53a36469-7a21-48a0-aad2-46da165fbc26`, deadline `2026-12-20T07:36:10Z`, offsets `[2]`); staging `push_events` status `sent`; B received real FCM notification `214790`, inbox row, and countdown alarm `726013` fired at `07:34:10Z` (`2 minutes before due — due Sun, Dec 20, 1:06 pm`); alarms returned to 4.
+  - B tapped Sync notices → `No new group notices` (no duplicates). Staging `group_added` for `Audit Group Add c0ofkv` (`08ca8b60-bb0c-46e8-a33b-fdf7dedd1364`) delivered; candidate fetched group and posted notification `330551` `Added to a group` / `You were added to Audit Group Add c0ofkv.`.
+- **Import limits on candidate CMF**
+  - Normal PDF (`audit_normal.pdf`, 662 B): `Saved to your inbox`, extracted `[Page 1]`, neutral title `Notice` / `Needs review`; responsive.
+  - Oversize PDF (`audit_large_size.pdf`, 27,263,582 B): `Import failed` / `This file is too large to import (maximum 25 MB).`; responsive.
+  - 201-page PDF (`audit_many_pages.pdf`): `Import failed` / `This PDF has too many pages to import (maximum 200).`; responsive.
+  - Normal image (`audit_normal.jpg`, 1200×1600): OCR imported `Chemistry lab tomorrow at 9 am`; responsive.
+  - Huge image (`audit_huge_image.jpg`, 7000×5000): accepted via downsampling (`sampleSizeForDimensions`) and OCR imported `Audit Huge Image coofkv` / `History essay due Monday Submit online before noon` with no error or hang; responsive. (Expected design: images over 3000 px are downsampled rather than rejected.)
+- **Staging rollout compatibility**
+  - Candidate staging APK on real FCM: staging Worker `group_added` push `sent` → notification `Added to a group` / `You were added to Audit Group Add c0ofkv.` (fetch-by-ID server-verified name); staging Worker `group_notice` for N2 push `sent` → notification `214790` + inbox. Candidate correctly handles identifier-only payloads against the updated Worker.
+  - Existing Beta 4 APK fresh-installed on CMF (`versionCode=9`, firstInstallTime `2026-12-20 13:09:09`), signed in as B. Beta 4 FCM token read from production D1 (read-only), registered to staging via `POST /device-tokens`, then removed from production (`DELETE /device-tokens` → `removed: true`) to avoid old production pushes. Staging Worker `group_added` for `Audit Beta4 GroupAdd c0ofkv` (`0f811608-9e41-4bb2-97c7-0cb89ba20de8`) delivered to Beta 4 → notification `3142` `Added to a group` / `Open NoticeSync to view your groups.` (generic fallback because Beta 4 expects the removed `group_name` payload field); no crash.
+  - Identifier-only `group_notice` push (`{event_id,type:group_notice,group_id,notice_id}`) sent via FCM HTTP v1 with the real service account for production test notice `91c0841e-...` (Beta 4's baked API URL is production, so it fetched the production API contract; staging Worker not involved in this one fetch) → Beta 4 notification `401009` `Audit Beta4 Notice Push c0ofkv` / `New notice · Audit Beta4 Prod c0ofkv` / body `Beta 4 compatibility notice push.`, inbox shows the notice. Actual staging Worker `group_notice` was verified end-to-end with the candidate, and Worker integration tests assert strict identifier-only payload keys for both `group_added` and `group_notice`.
+  - **Rollout finding**: the updated Worker's identifier-only push payloads are backward compatible with existing Beta 4; no hard APK update is required before deploying the Worker for pushes to keep working. Beta 4's group-added notification uses generic copy (no group name), and the security/account-isolation/import-limit fixes require `0.5.0-beta.5`, so updating the APK is strongly recommended (required for those fixes, not for push compatibility).
+
+### Remaining blockers / limitations
+- **Direct Beta 4 APK → staging Worker `group_notice` end-to-end `unverified`**: Beta 4 hardcodes `https://noticesync.animetoonsekai.workers.dev`, release manifest has no cleartext/user-CA allowance, and CMF/emulator are unrooted production builds. Avoided deploying production or re-signing Beta 4; mitigated via genuine staging Worker `group_added` push to real Beta 4 + real FCM identifier-only `group_notice` push against the production API contract (identical payload shape).
+- Android verification was manual on CMF (`A001`, Android 16) with no instrumentation test suite; the emulator `Medium_Phone_API_37.0` is a non-root Play Store image (`ro.debuggable=0`) and was killed.
+- Temporary staging Worker/D1 and synthetic production/Supabase data remain for cleanup: staging Worker `noticesync-audit-staging` + D1 `noticesync-audit-staging` (`e5b4f37b-3b2a-42fb-b575-f91b699c0f76`), Supabase test accounts A/B, production profiles A/B, production group `d3363c1b-44e2-4366-bf72-4113c6b7974b` + notice `91c0841e-8321-4e24-9cd2-7de277854e3f`. A's staging profile/group/notices/tokens live only in staging D1.
+- No commit, push, production Worker deploy, or GitHub release performed (intentionally deferred).
+- CMF currently has Beta 4 (`versionCode=9`) installed and signed in as B (the final beta.5 APK has not been installed on CMF; staging beta.5 candidate passed all device checks prior to the Beta 4 rollout test).
+
+### Next step
+- Earth: review the uncommitted audit diff + this verification report, then commit/push, deploy the updated Worker to production, and publish `NoticeSync-0.5.0-beta.5.apk` (GitHub release + APK). Order is not push-blocked for Beta 4 users, but beta.5 is recommended for the security/isolation/import fixes. After deploy/publish, delete the temporary staging Worker/D1 (`noticesync-audit-staging`), synthetic test data (A/B users/profiles, production test group/notice, staging test rows), and temp signing/credential artifacts as appropriate.

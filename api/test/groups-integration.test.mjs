@@ -245,15 +245,17 @@ async function main() {
   }
   check(health.status === "ok", "Worker /health responds");
 
-  const tokenFor = async (sub) =>
-    new SignJWT({ role: "authenticated" })
+  const tokenFor = async (sub, claims = {}) => {
+    const { __exp, ...rest } = claims;
+    return new SignJWT({ role: "authenticated", ...rest })
       .setProtectedHeader({ alg: "ES256", kid: "test-key" })
       .setIssuer(issuer)
       .setAudience("authenticated")
       .setSubject(sub)
       .setIssuedAt()
-      .setExpirationTime("1h")
+      .setExpirationTime(__exp ?? "1h")
       .sign(privateKey);
+  };
 
   const adminId = "admin-user";
   const bobId = "bob-user";
@@ -1045,6 +1047,12 @@ async function main() {
     "New membership sends group_added push with stable event id and group id",
     JSON.stringify(addedPush),
   );
+  check(
+    JSON.stringify(Object.keys(addedPush?.message?.data ?? {}).sort()) ===
+      JSON.stringify(["event_id", "group_id", "type"]),
+    "group_added push payload carries identifiers only (no group name/title/body)",
+    JSON.stringify(addedPush?.message?.data),
+  );
   eventRow = db.prepare("SELECT * FROM push_events WHERE id = ?").get(`group-added:${groupId}:legacy-user`);
   check(eventRow?.status === "sent" && !!eventRow?.sent_at, "Successfully dispatched membership event is marked sent");
   const pushCountAfterAdd = fcmRequests.length;
@@ -1079,6 +1087,16 @@ async function main() {
     !noticePayloadText.includes("Secret exam title") &&
       !noticePayloadText.includes("Sensitive body text"),
     "Notice title/body text is not included in the push payload",
+  );
+  check(
+    JSON.stringify(Object.keys(noticePush?.message?.data ?? {}).sort()) ===
+      JSON.stringify(["event_id", "group_id", "notice_id", "type"]) &&
+      !noticePayloadText.includes("CSE 2026") &&
+      !("group_name" in (noticePush?.message?.data ?? {})) &&
+      !("title" in (noticePush?.message?.data ?? {})) &&
+      !("body" in (noticePush?.message?.data ?? {})),
+    "Notice push payload carries identifiers only (no group name/title/body)",
+    JSON.stringify(noticePush?.message?.data),
   );
   check(!("notification" in (noticePush?.message ?? {})), "Notice push is data-only (client fetches details via API)");
   eventRow = db.prepare("SELECT * FROM push_events WHERE id = ?").get(`notice:${pushNoticeId}:${bobId}`);
@@ -1315,6 +1333,191 @@ async function main() {
   check(r.status === 401, "Groups require authentication");
   r = await req("GET", "/group-notices", null);
   check(r.status === 401, "Group notices require authentication");
+
+  console.log("\nLegacy notice authorization, JWT hardening, path decoding");
+  const repBId = "class-rep-b";
+  const repAllId = "class-rep-all";
+  const stuAId = "class-stu-a";
+  const stuBId = "class-stu-b";
+  const otherClassId = "other-class-stu";
+  const repBToken = await tokenFor(repBId);
+  const repAllToken = await tokenFor(repAllId);
+  const stuAToken = await tokenFor(stuAId);
+  const stuBToken = await tokenFor(stuBId);
+  const otherClassToken = await tokenFor(otherClassId);
+  for (const [token, username] of [
+    [repBToken, "rep_section_b"],
+    [repAllToken, "rep_class_all"],
+    [stuAToken, "student_section_a"],
+    [stuBToken, "student_section_b"],
+    [otherClassToken, "student_other_class"],
+  ]) {
+    r = await req("PUT", "/me", token, profileBody(username));
+    check(r.status === 200, `Fixture profile ${username} created`);
+  }
+  const insertMembership = db.prepare(
+    `INSERT INTO class_memberships (id, user_id, class_id, section_id, role)
+     VALUES (?, ?, ?, ?, ?)`,
+  );
+  insertMembership.run("cm-rep-b", repBId, "CSE-AUTH", "B", "rep");
+  insertMembership.run("cm-rep-all", repAllId, "CSE-AUTH", null, "rep");
+  insertMembership.run("cm-stu-a", stuAId, "CSE-AUTH", "A", "student");
+  insertMembership.run("cm-stu-b", stuBId, "CSE-AUTH", "B", "student");
+  insertMembership.run("cm-other", otherClassId, "CSE-OTHER", "A", "student");
+
+  // Server-derived publish targets.
+  r = await req("GET", "/me", repBToken);
+  check(
+    r.status === 200 &&
+      r.data.profile.can_publish === true &&
+      JSON.stringify(r.data.profile.publish_targets) ===
+        JSON.stringify([{ class_id: "CSE-AUTH", section_id: "B" }]),
+    "GET /me reports section-only rep publish target",
+    JSON.stringify(r.data.profile),
+  );
+  r = await req("GET", "/me", repAllToken);
+  check(
+    r.status === 200 &&
+      JSON.stringify(r.data.profile.publish_targets) ===
+        JSON.stringify([{ class_id: "CSE-AUTH", section_id: null }]),
+    "GET /me reports class-wide rep publish target",
+    JSON.stringify(r.data.profile),
+  );
+  db.prepare("UPDATE profiles SET role = 'rep' WHERE id = ?").run(stuAId);
+  r = await req("PUT", "/me", stuAToken, {
+    ...profileBody("student_section_a"),
+    role: "rep",
+  });
+  check(r.status === 400, "PUT /me rejects client-supplied role (400)");
+  check(
+    db.prepare("SELECT role FROM profiles WHERE id = ?").get(stuAId)?.role === "rep" &&
+      db.prepare("SELECT role FROM class_memberships WHERE id = ?").get("cm-stu-a")?.role === "student",
+    "Editable profile role is not consulted for notice permissions",
+  );
+  db.prepare("UPDATE profiles SET role = 'student' WHERE id = ?").run(stuAId);
+
+  const noticePayload = (title, audience, sectionId) => ({
+    title,
+    body: `${title} body`,
+    class_id: "CSE-AUTH",
+    audience,
+    ...(sectionId ? { section_id: sectionId } : {}),
+  });
+  r = await req("POST", "/notices", repBToken, noticePayload("Section B lab", "section", "B"));
+  const secBNoticeId = r.data?.notice?.id;
+  check(r.status === 200 && !!secBNoticeId, "Section B rep can publish to own section", JSON.stringify(r.status + " " + JSON.stringify(r.data)));
+  r = await req("POST", "/notices", repBToken, noticePayload("Other section", "section", "A"));
+  check(r.status === 403, "Section B rep cannot publish to another section (403)", `${r.status}`);
+  r = await req("POST", "/notices", repBToken, noticePayload("Class wide hijack", "class", null));
+  check(r.status === 403, "Section rep cannot publish class-wide notice (403)", `${r.status}`);
+  r = await req("POST", "/notices", repBToken, {
+    ...noticePayload("Other class", "section", "B"),
+    class_id: "CSE-OTHER",
+  });
+  check(r.status === 403, "Section rep cannot publish to another class (403)", `${r.status}`);
+  r = await req("POST", "/notices", repAllToken, {
+    ...noticePayload("Class rep section A", "section", "A"),
+    class_id: "CSE-AUTH",
+  });
+  const secANoticeId = r.data?.notice?.id;
+  check(r.status === 200 && !!secANoticeId, "Class-wide rep can publish to any section in class", `${r.status}`);
+  r = await req("POST", "/notices", repAllToken, noticePayload("Class wide notice", "class", null));
+  const classWideNoticeId = r.data?.notice?.id;
+  check(r.status === 200 && r.data?.notice?.section_id === null && !!classWideNoticeId, "Class-wide rep can publish class-wide notice", JSON.stringify(r.data));
+  r = await req("POST", "/notices", stuAToken, noticePayload("Student publish", "section", "A"));
+  check(r.status === 403, "Student cannot publish notices (403)", `${r.status}`);
+
+  r = await req("PUT", `/notices/${secBNoticeId}`, repBToken, noticePayload("Section B lab edited", "section", "B"));
+  check(r.status === 200 && r.data?.notice?.title === "Section B lab edited", "Section rep can edit own-section notice", `${r.status}`);
+  r = await req("PUT", `/notices/${secBNoticeId}`, repBToken, noticePayload("Section B retarget", "class", null));
+  check(r.status === 403, "Section rep cannot retarget own notice to class-wide (403)", `${r.status}`);
+  r = await req("PUT", `/notices/${classWideNoticeId}`, repBToken, noticePayload("Hijacked class edit", "class", null));
+  check(r.status === 403, "Section rep cannot edit existing class-wide notice (403)", `${r.status}`);
+  r = await req("PUT", `/notices/${secANoticeId}`, repBToken, noticePayload("Cross-section edit", "section", "A"));
+  check(r.status === 403, "Section B rep cannot edit section A notice (403)", `${r.status}`);
+  r = await req("PUT", `/notices/${classWideNoticeId}`, repAllToken, noticePayload("Class wide edited", "class", null));
+  check(r.status === 200 && r.data?.notice?.title === "Class wide edited", "Class-wide rep can edit class-wide notice", `${r.status}`);
+  r = await req("POST", "/notices", repAllToken, noticePayload("Class rep to retarget", "section", "B"));
+  const classRepSectionNoticeId = r.data?.notice?.id;
+  r = await req("PUT", `/notices/${classRepSectionNoticeId}`, repAllToken, noticePayload("Retargeted class-wide", "class", null));
+  check(r.status === 200 && r.data?.notice?.section_id === null, "Class-wide rep can retarget section notice to class-wide", `${r.status}`);
+  await req("PUT", `/notices/${classRepSectionNoticeId}`, repAllToken, noticePayload("Restored section B", "section", "B"));
+
+  // Read visibility: class-wide members read section notices; students only
+  // see their own section plus class-wide notices.
+  r = await req("GET", "/notices", repAllToken);
+  let ids = (r.data?.notices ?? []).map((n) => n.id);
+  check(
+    r.status === 200 &&
+      ids.includes(secBNoticeId) &&
+      ids.includes(secANoticeId) &&
+      ids.includes(classWideNoticeId),
+    "Class-wide member sees section-scoped and class-wide notices",
+    JSON.stringify(ids),
+  );
+  r = await req("GET", `/notices/${secBNoticeId}`, repAllToken);
+  check(r.status === 200 && r.data?.notice?.id === secBNoticeId, "Class-wide member can read section-scoped notice detail", `${r.status}`);
+  r = await req("GET", "/notices", stuAToken);
+  ids = (r.data?.notices ?? []).map((n) => n.id);
+  check(
+    r.status === 200 &&
+      ids.includes(secANoticeId) &&
+      ids.includes(classWideNoticeId) &&
+      !ids.includes(secBNoticeId),
+    "Section A student sees own-section and class-wide notices only",
+    JSON.stringify(ids),
+  );
+  r = await req("GET", "/notices", stuBToken);
+  ids = (r.data?.notices ?? []).map((n) => n.id);
+  check(
+    r.status === 200 &&
+      ids.includes(secBNoticeId) &&
+      ids.includes(classWideNoticeId) &&
+      !ids.includes(secANoticeId),
+    "Section B student sees own-section and class-wide notices only",
+    JSON.stringify(ids),
+  );
+  r = await req("GET", "/notices", otherClassToken);
+  check(r.status === 200 && (r.data?.notices ?? []).length === 0, "Other-class student sees no CSE-AUTH notices");
+  r = await req("GET", `/notices/${secBNoticeId}`, stuAToken);
+  check(r.status === 404, "Other-section student gets 404 for section-scoped notice detail");
+  r = await req("GET", `/notices/${classWideNoticeId}`, otherClassToken);
+  check(r.status === 404, "Other-class student gets 404 for class-wide notice detail");
+
+  // JWT hardening: wrong role rejected, errors are generic, malformed paths 404.
+  const anonRoleToken = await tokenFor("legacy-user", { role: "anon" });
+  r = await req("GET", "/me", anonRoleToken);
+  check(r.status === 401, "JWT with role=anon is rejected (401)", `${r.status}`);
+  const serviceRoleToken = await tokenFor("legacy-user", { role: "service_role" });
+  r = await req("GET", "/me", serviceRoleToken);
+  check(r.status === 401, "JWT with role=service_role is rejected (401)", `${r.status}`);
+  const expiredToken = await tokenFor("legacy-user", {
+    __exp: Math.floor(Date.now() / 1000) - 60,
+  });
+  r = await req("GET", "/me", expiredToken);
+  check(
+    r.status === 401 &&
+      typeof r.data?.error === "string" &&
+      !/expired|jwt|signature|issuer|audience|payload/i.test(r.data.error),
+    "Expired JWT gets generic 401 error without verification details",
+    JSON.stringify(r.data),
+  );
+  r = await req("GET", "/notices", null);
+  check(
+    r.status === 401 &&
+      typeof r.data?.error === "string" &&
+      !/authorization|bearer|token/i.test(r.data.error),
+    "Missing bearer token gets generic 401 error",
+    JSON.stringify(r.data),
+  );
+  r = await req("GET", "/groups/%E0%A4%A", adminToken);
+  check(r.status === 404, "Malformed percent-encoding in group detail returns 404, not 500", `${r.status}`);
+  r = await req("POST", "/groups/%E0%A4%A/invite", adminToken);
+  check(r.status === 404, "Malformed percent-encoding in invite route returns 404, not 500", `${r.status}`);
+  r = await req("GET", "/group-notices/%E0%A4%A", adminToken);
+  check(r.status === 404, "Malformed percent-encoding in group notice route returns 404, not 500", `${r.status}`);
+  r = await req("PUT", "/groups/%E0%A4%A/members/%E0%A4%A", adminToken, { role: "member" });
+  check(r.status === 404, "Malformed percent-encoding in member route returns 404, not 500", `${r.status}`);
 
   console.log(`\n${passed} checks passed, ${failures.length} failed`);
   if (failures.length) {

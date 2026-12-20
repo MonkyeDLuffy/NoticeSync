@@ -40,8 +40,19 @@ class PdfRepository(private val context: Context) {
                     error = "Could not open the selected PDF.",
                 )
             inputStream.use { stream ->
-                val document = PDDocument.load(stream)
+                val limited = SizeLimitedInputStream(stream, MAX_IMPORT_PDF_BYTES)
+                val document = PDDocument.load(limited)
                 try {
+                    if (document.numberOfPages > MAX_IMPORT_PDF_PAGES) {
+                        return@withContext PdfExtractionResult(
+                            text = null,
+                            isImageOnly = false,
+                            displayName = displayName,
+                            pageCount = document.numberOfPages,
+                            error = "This PDF has too many pages to import " +
+                                "(maximum $MAX_IMPORT_PDF_PAGES).",
+                        )
+                    }
                     val stripper = PDFTextStripper().apply {
                         sortByPosition = true
                     }
@@ -57,6 +68,14 @@ class PdfRepository(private val context: Context) {
                     document.close()
                 }
             }
+        } catch (e: ImportLimitExceededException) {
+            PdfExtractionResult(
+                text = null,
+                isImageOnly = false,
+                displayName = displayName,
+                pageCount = 0,
+                error = e.message ?: "This file is too large to import.",
+            )
         } catch (e: Exception) {
             PdfExtractionResult(
                 text = null,
@@ -94,9 +113,19 @@ class PdfRepository(private val context: Context) {
                     cancelled = false,
                 )
             inputStream.use { stream ->
-                val document = PDDocument.load(stream)
+                val limited = SizeLimitedInputStream(stream, MAX_IMPORT_PDF_BYTES)
+                val document = PDDocument.load(limited)
                 try {
                     val totalPages = document.numberOfPages
+                    if (totalPages > MAX_IMPORT_PDF_PAGES) {
+                        return@withContext PdfOcrResult(
+                            fullText = null,
+                            pageSources = emptyList(),
+                            error = "This PDF has too many pages to import " +
+                                "(maximum $MAX_IMPORT_PDF_PAGES).",
+                            cancelled = false,
+                        )
+                    }
                     val stripper = PDFTextStripper().apply { sortByPosition = true }
                     val renderer = PDFRenderer(document)
                     val pageSources = mutableListOf<PageTextSource>()
@@ -121,9 +150,11 @@ class PdfRepository(private val context: Context) {
                             // Page has usable selectable text — use it as-is.
                             PageTextSource(pageIndex + 1, extracted, PageSource.EXTRACTED)
                         } else {
-                            // No usable text: render the page and OCR it.
+                            // No usable text: render the page and OCR it. Cap the
+                            // rendered size so oversized page boxes cannot OOM.
                             val ocr = try {
-                                val bitmap = renderer.renderImage(pageIndex)
+                                val scale = renderScaleForPage(document, pageIndex)
+                                val bitmap = renderer.renderImage(pageIndex, scale)
                                 // recognize() recycles the bitmap when done.
                                 ocrRepository.recognize(bitmap)
                             } catch (e: Exception) {
@@ -159,6 +190,13 @@ class PdfRepository(private val context: Context) {
                     document.close()
                 }
             }
+        } catch (e: ImportLimitExceededException) {
+            PdfOcrResult(
+                fullText = null,
+                pageSources = emptyList(),
+                error = e.message ?: "This file is too large to import.",
+                cancelled = false,
+            )
         } catch (e: Exception) {
             PdfOcrResult(
                 fullText = null,
@@ -167,6 +205,15 @@ class PdfRepository(private val context: Context) {
                 cancelled = false,
             )
         }
+    }
+
+    /** Renders at 72 DPI (scale 1) unless the page box exceeds the decode cap. */
+    private fun renderScaleForPage(document: PDDocument, pageIndex: Int): Float {
+        val box = runCatching { document.getPage(pageIndex).mediaBox }.getOrNull()
+            ?: return 1f
+        val longest = maxOf(box.width, box.height)
+        if (!longest.isFinite() || longest <= MAX_IMAGE_DECODE_DIMENSION) return 1f
+        return MAX_IMAGE_DECODE_DIMENSION / longest
     }
 
     private fun queryDisplayName(uri: Uri): String? {

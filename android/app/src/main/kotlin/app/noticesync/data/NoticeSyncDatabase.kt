@@ -20,7 +20,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         GroupInboxStateEntity::class,
         PushEventStateEntity::class,
     ],
-    version = 11,
+    version = 12,
     exportSchema = false,
 )
 abstract class NoticeSyncDatabase : RoomDatabase() {
@@ -145,7 +145,7 @@ abstract class NoticeSyncDatabase : RoomDatabase() {
                     .addMigrations(
                         MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5,
                         MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9,
-                        MIGRATION_9_10, MIGRATION_10_11,
+                        MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12,
                     )
                     .build().also { instance = it }
             }
@@ -297,6 +297,103 @@ private val MIGRATION_10_11 = object : Migration(10, 11) {
         db.execSQL(
             "CREATE UNIQUE INDEX IF NOT EXISTS `index_notification_inbox_userId_noticeId_triggerKey` " +
                 "ON `notification_inbox` (`userId`, `noticeId`, `triggerKey`)",
+        )
+    }
+}
+
+/**
+ * Scopes personal notices and reminder schedules per account by moving their
+ * primary keys from global `id` to `(userId, id)` (version 11 -> 12).
+ *
+ * Shared server group-notice ids and per-notice schedule ids can otherwise
+ * collide across accounts and overwrite each other via REPLACE upserts.
+ * Existing rows are copied unchanged.
+ */
+private val MIGRATION_11_12 = object : Migration(11, 12) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `personal_notices_new` (
+                `id` TEXT NOT NULL,
+                `userId` TEXT NOT NULL,
+                `title` TEXT NOT NULL,
+                `body` TEXT NOT NULL,
+                `originalText` TEXT,
+                `intendedAudience` TEXT NOT NULL,
+                `deadlineIso` TEXT,
+                `relevance` TEXT NOT NULL,
+                `reviewDecision` TEXT NOT NULL DEFAULT 'NONE',
+                `source` TEXT NOT NULL,
+                `sourceName` TEXT,
+                `createdAt` INTEGER NOT NULL,
+                `updatedAt` INTEGER NOT NULL,
+                `reviewFlags` TEXT NOT NULL DEFAULT '',
+                `adminReminderOffsets` TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY(`userId`, `id`)
+            )
+            """.trimIndent(),
+        )
+        db.execSQL(
+            """
+            INSERT INTO `personal_notices_new` (
+                `id`, `userId`, `title`, `body`, `originalText`, `intendedAudience`,
+                `deadlineIso`, `relevance`, `reviewDecision`, `source`, `sourceName`,
+                `createdAt`, `updatedAt`, `reviewFlags`, `adminReminderOffsets`
+            )
+            SELECT
+                `id`, `userId`, `title`, `body`, `originalText`, `intendedAudience`,
+                `deadlineIso`, `relevance`, `reviewDecision`, `source`, `sourceName`,
+                `createdAt`, `updatedAt`, `reviewFlags`, `adminReminderOffsets`
+            FROM `personal_notices`
+            """.trimIndent(),
+        )
+        db.execSQL("DROP TABLE `personal_notices`")
+        db.execSQL("ALTER TABLE `personal_notices_new` RENAME TO `personal_notices`")
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_personal_notices_userId` " +
+                "ON `personal_notices` (`userId`)",
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_personal_notices_userId_updatedAt` " +
+                "ON `personal_notices` (`userId`, `updatedAt`)",
+        )
+
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `reminder_schedules_new` (
+                `id` TEXT NOT NULL,
+                `userId` TEXT NOT NULL,
+                `noticeId` TEXT NOT NULL,
+                `triggerAt` INTEGER NOT NULL,
+                `offsetMinutes` INTEGER NOT NULL,
+                `fired` INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY(`userId`, `id`)
+            )
+            """.trimIndent(),
+        )
+        db.execSQL(
+            """
+            INSERT INTO `reminder_schedules_new` (
+                `id`, `userId`, `noticeId`, `triggerAt`, `offsetMinutes`, `fired`
+            )
+            SELECT
+                `id`, `userId`, `noticeId`, `triggerAt`, `offsetMinutes`, `fired`
+            FROM `reminder_schedules`
+            """.trimIndent(),
+        )
+        db.execSQL("DROP TABLE `reminder_schedules`")
+        db.execSQL("ALTER TABLE `reminder_schedules_new` RENAME TO `reminder_schedules`")
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_reminder_schedules_userId` " +
+                "ON `reminder_schedules` (`userId`)",
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_reminder_schedules_userId_noticeId` " +
+                "ON `reminder_schedules` (`userId`, `noticeId`)",
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_reminder_schedules_triggerAt` " +
+                "ON `reminder_schedules` (`triggerAt`)",
         )
     }
 }

@@ -50,8 +50,8 @@ android {
         applicationId = "app.noticesync"
         minSdk = 24
         targetSdk = 34
-        versionCode = 9
-        versionName = "0.5.0-beta.4"
+        versionCode = 10
+        versionName = "0.5.0-beta.5"
 
         // Configurable API base URL / Supabase config from local.properties
         // (machine-specific, kept out of Git).
